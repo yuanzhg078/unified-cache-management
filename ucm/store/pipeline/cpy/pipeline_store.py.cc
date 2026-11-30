@@ -47,6 +47,11 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+class StoreTimeoutError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 class PipelineStore {
     using StoreLoader = LibraryLoader<StoreV1>;
     template <typename T>
@@ -276,6 +281,7 @@ public:
             pybind11::gil_scoped_release release;
             status = StoreBack()->Wait(taskId);
         }
+        if (status == Status::Timeout()) { throw StoreTimeoutError{status.ToString()}; }
         ThrowIfFailed(status);
     }
 };
@@ -294,6 +300,8 @@ PYBIND11_MODULE(ucmpipelinestore, m)
                                                errors.attr("StoreNotFoundError").ptr());
     py::register_exception<StoreUnhealthyError>(m, "StoreUnhealthyError",
                                                 errors.attr("StoreUnhealthyError").ptr());
+    py::register_exception<StoreTimeoutError>(m, "StoreTimeoutError",
+                                             errors.attr("StoreTimeoutError").ptr());
     auto s = py::class_<PipelineStore, std::unique_ptr<PipelineStore>>(m, "PipelineStore");
     s.def(py::init<>());
     s.def("Stack", &PipelineStore::Stack);

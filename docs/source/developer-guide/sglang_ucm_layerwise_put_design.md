@@ -4,13 +4,13 @@
 
 给 `ucm/integration/sglang/ucm_direct_linker.py` 增加 `UcmLayerWiseLinker(UcmDirectLinker)`。DSA prefill 每产出一层的 KV 和 Indexer 数据，就允许后台提交这一层的 PUT，使它与后续层的前向计算重叠。逐层保存和普通 PUT 共享 UCM 的页 key、pool bundle、Store shard 布局和逐层 GET。通过已有 `dynamic` 后端显式选择子类。
 
-首版以 `sglang_ori/sglang` 的 v0.5.20 基线为准。选用 `UcmLayerWiseLinker` 后，CUDA DSA 的 eager prefill 和 Breakable CUDA Graph prefill 支持逐层 PUT，包括 chunked prefill。其他批次保留原执行方式和普通 PUT，SGLang 继续决定本轮走 eager 还是 graph。逐层写使用普通 paged allocator、单机 TP、`PP=1`，支持 `attn_cp_size=1` 和启用 `interleave` 的 prefill CP。`examples/sglang_asu_mix.sh` 使用 TP=8、CP=8 的 `interleave` eager prefill。实现放在 UCM Linker、Store adapter 和 UCM 的 SGLang 接入 patch 中。
+UCM 的逐层 PUT 接入适配 SGLang v0.5.20 和 v0.5.21。选用 `UcmLayerWiseLinker` 后，CUDA DSA 的 eager、Breakable 和 `tc_piecewise` prefill 可使用逐层 PUT，包括 chunked prefill。SGLang 根据模型、并行配置和本轮形状选择执行路径。逐层写使用普通 paged allocator、单机 TP、`PP=1`。两种 Graph 的适配场景使用 `attn_cp_size=1`。`examples/sglang_asu_mix.sh` 使用 TP=8、CP=8 的 `interleave` eager prefill。其他批次由树侧触发普通 PUT。
 
-批次关联沿用 `kv_client_linker_backend_design.md` 第 8.1 节的 `save_index` 方案。Scheduler 在解析输入后创建保存计划并填写 `batch.save_index`。TP worker 读取编号并设置 saver 的 `consumer_index`。每个 Linker 持有一个 `LayerwiseSaver` 和 `save_plans`。eager setter 和 Breakable Graph 回放 hook 都只传层号调用 `save_layer(layer_id)`，后台任务用入队时记录的编号定位计划。
+`save_index` 是 Linker 实例内的保存计划编号。Scheduler 在解析输入后创建保存计划并填写 `batch.save_index`。TP worker 读取编号并设置 saver 的 `consumer_index`。每个 Linker 持有一个 `LayerwiseSaver` 和一张按编号索引的 `save_plans` 表。eager、Breakable 和 `tc_piecewise` 都通过 KV setter 调用 `save_layer(layer_id)`。后台任务用入队时记录的编号定位计划。
 
 ## 2. 类与接口
 
-下图沿用 KvClient 类图的画法。空心三角指向父类，实线箭头表示成员引用，虚线箭头表示类型依赖。
+空心三角指向父类，实线箭头表示成员引用，虚线箭头表示类型依赖。连线端点的 `1` 表示另一端的一个实例恰好关联此端的一个实例，`0..*` 表示可以关联零个或多个实例。
 
 ```mermaid
 classDiagram
@@ -140,22 +140,31 @@ Wrapper 的 `cache_linker` 按 `UnifiedCacheLinker` 接口调用。动态配置�
 
 当前 `UcmDirectLinker` 每个实例启动两个 Python 后台线程。load worker 处理 GET，offload worker 提交普通 PUT，用 `check()` 轮询并用 `wait()` 回收句柄。
 
-逐层子类复用两个线程，再启动一个 `put_wait_thread`，共三个 Python 后台线程。沿用原 KvClient 的队列分工，扩展 Linker 已有的 `_offload_queue`，让普通 PUT、逐层保存和树侧 ACK 由同一个 offload worker 取任务。节点结果仍走 `_offload_results`。子类新增 saver、`save_plans` 和 `put_wait_queue`，在启动相关线程前初始化。offload worker 将已提交的逐层 task 放入 `put_wait_queue`，由 `put_wait_thread` 取出并调用 `wait()`。
+逐层子类保留 GET 和 offload 线程，并启动 `put_wait_thread`，共三个 Python 后台线程。普通 PUT、逐层保存和树侧 ACK 共用 `_offload_queue`，由同一个 offload worker 取任务。节点结果由 `_offload_results` 发布。子类在启动相关线程前初始化 saver、`save_plans` 和 `put_wait_queue`。offload worker 将已提交的逐层 task 放入 `put_wait_queue`，由 `put_wait_thread` 取出并调用 `wait()`。
 
 ## 3. 前向计划与逐层提交
 
-| 执行路径 | 本轮保存方式 |
-| --- | --- |
-| CUDA DSA eager prefill | 逐层 PUT。本层两池数据写入提交后，由 KV setter 触发 |
-| CUDA DSA Breakable Graph prefill | 逐层 PUT。由逐层回放 hook 触发。此 runner 因本轮形状回落到 eager 时，改由 KV setter 触发同一个计划 |
-| Prefill 与 decode 同批 | 按 prefill 请求规划逐层保存，decode 请求由树侧触发普通 PUT |
-| 当前已有的其他 Graph runner、纯 decode 或其他模型和布局 | 运行原有前向路径，由树侧触发普通 PUT |
+三种执行路径调用 `set_mla_kv_buffer()` 的方式都来自 SGLang v0.5.20 和 v0.5.21 的原生实现。SGLang 决定本轮走 eager 还是 Graph，并负责在相应路径上调用 DSA backend 和 setter。
 
-Scheduler 使用 SGLang 准备的 prefill 输入识别待保存批次。具备逐层 hook 的 Breakable runner 和它的 eager 路径共用计划，运行时仍由 SGLang 原有的 Graph 判定选择实际执行路径。同一 shard 打包了 target 和 MTP draft 数据时，沿用普通 PUT，因为 target 层的 setter 执行时 draft 数据尚未写入。
+| 执行模式 | SGLang 原生进入 KV setter 的路径 |
+| --- | --- |
+| CUDA DSA eager prefill | Python 前向直接调用 DSA backend，再调用 `set_mla_kv_buffer()`。`examples/sglang_asu_mix.sh` 的 `CP=8 + interleave` 使用这条路径 |
+| CUDA DSA Breakable Graph prefill | 真实回放执行 SGLang 原生的 attention eager break，Python 函数体调用 DSA backend 和 `set_mla_kv_buffer()` |
+| CUDA DSA `tc_piecewise` prefill | SGLang 将 attention 保留为 split op，真实回放执行这个算子时调用 DSA backend 和 `set_mla_kv_buffer()` |
+
+UCM 的接入在自己的 runtime patch 中完成。补丁识别 `UcmLayerWiseLinker` 和两个受支持的 Graph backend，在缓存初始化时包装 DSA 设备池实例的 setter，在本轮前向期间绑定 saver，并在捕获和 warmup 时暂停保存。两个 Graph runner 回落到 eager 时，继续使用同一个 setter 包装和保存计划。
+
+三种模式共用同一套逐层 PUT 流程。
+
+1. **规划本轮新填满的页。** Scheduler 解析输入后，UCM 创建 `save_plans[save_index]`、保护源页，并写入 `batch.save_index`。TP worker 用这个编号激活本轮 saver。
+2. **通过 setter 触发保存。** 本层 Indexer 写入先提交，随后原 setter 提交 MLA KV 写入。UCM 的 setter 包装调用 `save_layer(layer_id)`。写入 rank 在当前 stream 记录 `ready_event`，并把 `(save_index, layer_id, ready_event)` 放入 `_offload_queue`。
+3. **后台提交和收尾。** offload worker 根据 event 依赖提交本层 PUT，前向可以继续计算后续层。等待线程回收已提交的 Store task。Linker 汇总前向和各层写入结果，结算批次回执，再按第 4 节处理源页释放和树侧 ACK。
+
+读取旧前缀时，由 SGLang 的缓存 getter 使用设备池已注册的 UCM counter，按层等待外部 GET。混合批次只为 prefill 请求规划逐层保存。Full prefill Graph、纯 decode 和超出本设计范围的模型或布局由树侧触发普通 PUT。同一 shard 打包 target 和 MTP draft 数据时也使用普通 PUT，因为 target 的 setter 执行时 draft 数据尚未写入。
 
 ### 3.1 规划本轮刚填满的页
 
-1. `sglang_ori` 中的普通与 overlap 路径都在 `Scheduler.run_batch()` 中先执行 `resolve_forward_inputs()`，再调用 `forward_batch_generation(batch)`。UCM 在 Scheduler 解析输入后调用 `_CachePut.prepare(batch)`。它沿用树侧的 `RadixKey` 和链式页 hash，从 `req_to_token` 取得本轮刚填满页的稳定 slots 快照。跨 chunk 填满的页取整页 slots。
+1. SGLang 的普通与 overlap 路径都在 `Scheduler.run_batch()` 中先执行 `resolve_forward_inputs()`，再调用 `forward_batch_generation(batch)`。UCM 在 Scheduler 解析输入后调用 `_CachePut.prepare(batch)`。它沿用树侧的 `RadixKey` 和链式页 hash，从 `req_to_token` 取得本轮刚填满页的稳定 slots 快照。跨 chunk 填满的页取整页 slots。
 2. 每个请求独立展开 `_expand()`，再按 bundle 合并描述符。`_page_transfers()` 按 pool 名取映射，直接传多个请求的 `PoolTransfer(KV, ...)` 会覆盖同名项。同一页复用已有在途回执。
 3. Linker 按 `save_index` 登记本批计划、回执和源页 pin。Scheduler 将编号写入 `batch.save_index`。TP worker 在前向入口读取该编号并设置 `consumer_index`。无新页时，编号为 `-1`。
 4. 前向收尾时，TP worker 清除 saver 绑定，Scheduler 按 `batch.save_index` 调用 `finish_forward()`，再把 batch 上的编号恢复为 `-1`。已登记计划但前向失败时，批次按失败结算。
@@ -224,7 +233,7 @@ sequenceDiagram
     end
 ```
 
-- 沿用原 KvClient 的 setter 挂点。对首版使用的 CUDA DSA eager 路径，在 Indexer 写入已提交后，`dsa_backend.forward_extend()` 调用设备池的 `set_mla_kv_buffer()`。UCM patch 在该 DSA 实例的 KV setter 完成原有写入提交后，有激活的 saver 时调用一次 `save_layer(layer.layer_id)`。用首版 backend 验证两池写入顺序。若两池分属不同 stream，记录 event 的 stream 先依赖两边写入。Breakable capture、warmup 和 replay 期间由下节的 Graph hook 管理触发。
+- 在 CUDA DSA eager 路径中，Indexer 写入先提交，`dsa_backend.forward_extend()` 再经设备池的 `set_mla_kv_buffer()` 提交 KV 写入。UCM 包装该设备池实例的 setter，在原调用成功返回且本轮有激活的 saver 时调用 `save_layer(layer.layer_id)`。若两池分属不同 stream，记录 event 的 stream 必须依赖两边写入。Breakable 和 `tc_piecewise` 的触发条件见 3.3 和 3.4 节。
 - `interleave` prefill CP 在各 CP rank 上重组完整的 Indexer 和 MLA KV，再提交本层缓存写入。TRT-LLM FP8 分支在 `_forward_trtllm()` 内执行需要的 KV gather，然后也调用 `set_mla_kv_buffer()`，因此复用同一个 setter 挂点。
 - 每批只准备一次页 key、物理页行号和地址生成器。slots 快照就绪后，通过现有的 `_page_transfers(..., for_io=True, lazy_addresses=True)` 准备描述符，提交时只生成当前层地址。slots 快照和本层数据各自遵循其事件依赖。内置 PipelineStore 已支持 prerequisite 且本层事件有可用的原生句柄时，沿用事件透传。其他路径由 offload worker 用 `event.query()` 轮询就绪，期间继续处理其他就绪工作。
 - 逐层 PUT 和逐层 GET 共用现有的 `shards_by_layer`。一次提交为该层在各 bundle 中的 shard 显式传入 `[shard_index] * page_count`，每行地址沿用该 bundle 的片段顺序。内置 PipelineStore 的逐层调用复用已编码的 block IDs，传入显式 shard index。整批 `_PreparedPipelineTransfer.dump_data()` 按行号推断 shard，继续用于普通 PUT。自定义 Store 通过现有公开 `dump_data()` 接口接收相同的描述符。
@@ -267,30 +276,62 @@ sequenceDiagram
 
 ### 3.3 Breakable CUDA Graph 回放
 
-沿用原 KvClient 第 8.6 节的逐层 host hook。参考现有 `LayerwiseKVGraphHooks` 的实现，在 `sglang_ori` 的 `PrefillCudaGraphRunner` 接入 UCM 版本。启用条件用 UCM 已选中的逐层子类和 DSA 路径。Graph 捕获时只绑定 runner 和层号。真实 replay 开始时，runner 读取 TP worker 为本轮绑定的 saver 和加载 counter，退出时在 `finally` 清理绑定。
+Breakable 回放会执行 SGLang 原生的 DSA Indexer 和 attention eager break。读取旧前缀时，SGLang 的缓存 getter 按层等待外部 GET。提交新 KV 写入后，UCM 的 setter 包装触发逐层 PUT。
 
-- 在 DSA 的 `self_attn()` 边界前后登记 `eager_on_graph(True)` 的 host hook。前置 hook 在有外部 GET 时用原有 layer counter 等本层数据。捕获时沿原 DSA 路径提交 Indexer 写入，再由 `set_mla_kv_buffer()` 提交 KV 写入。这两处 GPU 操作进入 Graph 片段。真实 replay 执行捕获的写入操作，Python setter 只在原前向执行时进入。
-- 本层写入片段提交后，后置 hook 调用一次 `save_layer(layer_id)`。Saver 在实际 replay stream 上记录 ready event，若有跨 stream 写入则沿用该层的依赖。capture 和 warmup 的 hook 都走空操作。eager 前向则在原 setter 提交 KV 写入后触发。两条路径提交相同的 `(save_index, layer_id, ready_event)`，后续提交队列、等待线程和回执处理共用一套实现。
+**启用条件。** UCM 在模型 worker 初始化前根据动态配置识别 `UcmLayerWiseLinker`。捕获时检查 runner 使用 `BreakableCudaGraphBackend`，且模型、设备池、allocator 和并行配置满足首版 CUDA DSA 约束。缓存 registry 创建 Linker 后，确认同时具备 KV 和 Indexer 两个池，并向 TP worker 绑定 saver。`can_run_graph()` 由 SGLang 判断当前批次能否回放。支持逐层 PUT 的 runner 因本轮形状转入 eager 时，KV setter 包装在原写入提交后触发同一个保存计划。
+
+**捕获和 warmup。** UCM 在 `capture()` 内暂停 saver 绑定。SGLang 在此阶段登记原生 eager break，真实回放时在 Graph 片段之间执行这些 Python 调用。`capture()` 在 `finally` 恢复 saver 上下文。
+
+**实际回放。** TP worker 进入前向时用 `batch.save_index` 设置 saver 的 `consumer_index`，并用 `batch.hicache_consumer_index` 选中 GET 批次。SGLang 的 getter 从设备池取得加载 counter，KV setter 从 TP worker 的前向上下文读取本轮 saver。同一份 Graph 可以服务多个批次，每次使用当轮的加载与保存状态。
+
+1. **读取外部前缀。** 普通 Indexer 通过 `bcg_dsa_indexer_prefill_split` 运行，K-pool Indexer 通过自己的 eager break 运行。读取旧 Indexer 数据时，设备池 getter 调用 `counter.wait_until(layer_id - pool.start_layer)`。MLA attention 读取旧 KV 时，`get_key_buffer()` 执行同样的逐层检查。GET 等待独立于保存计划。
+2. **提交本层写入。** DSA 在 Breakable Graph 中使用 MLA。回放先提交本层 Indexer 写入，再通过 `breakable_unified_attention_with_output()` 或相应的融合 eager break 调用 DSA backend。这个 eager break 在真实回放时执行其 Python 函数体，由 `set_mla_kv_buffer()` 提交 MLA KV 写入。
+3. **记录 ready event 并入队。** 原 setter 提交本层 KV 写入后，UCM setter 包装在本轮有 saver 时调用 `save_layer(layer_id)`。写入 rank 在当前 replay stream 上记录 ready event。如有跨 stream 写入，该 stream 必须先对写入 stream 建立依赖，使 event 在两池写入完成后就绪。三种模式都向 `_offload_queue` 提交 `(save_index, layer_id, ready_event)`，由第 3.2 节的后台线程完成写入。非写入 rank 只登记本地层进度。
+
+**回放结束与失败。** TP worker 在前向退出时复位 saver 的 `consumer_index`。GET 等待或回放报错时，异常传到 Scheduler，由它调用 `finish_forward(save_index, False)`。此前已入队的工作和已提交的 Store task 继续收尾，批次失败回执在这些工作处理完后发布，源页 pin 随回执释放。
 
 ```mermaid
 sequenceDiagram
     participant R as Breakable Prefill Runner
-    participant G as 本层 Graph 片段
-    participant H as 逐层 host hook
+    participant G as Breakable 回放
+    participant I as DSA Indexer
+    participant C as GET layer counter
+    participant K as DSA KV setter
     participant S as LayerwiseSaver
-    R->>R: 绑定本轮 saver 和加载 counter
+    participant Q as _offload_queue
+    R->>G: 执行本轮 Graph
     loop 每层实际回放
-        R->>H: attention 前等待本层 GET
-        R->>G: 回放本层 attention 与两池写入
-        Note right of G: 先回放 Indexer 写入<br/>再回放 set_mla_kv_buffer() 捕获的 KV 写入
-        R->>H: 两池写入操作提交后调用后置 hook
-        H->>S: save_layer(layer_id)
-        S->>S: 记录 replay stream 的 ready event 并入队
+        G->>I: 执行原生 Indexer eager break
+        opt Indexer 读取外部前缀
+            I->>C: 缓存 getter 等待本层 GET
+            C-->>I: 本层数据就绪
+        end
+        I-->>G: Indexer 返回，本层写入已提交
+        G->>K: attention eager break 调用 setter
+        K->>K: 提交本层 KV 写入
+        opt 本轮有保存计划
+            K->>S: save_layer(layer_id)
+            S->>S: 写入 rank 在 replay stream 上记录 ready event
+            S->>Q: 入队 (save_index, layer_id, ready_event)
+        end
+        opt attention 读取外部前缀
+            G->>C: get_key_buffer() 检查本层 GET
+        end
     end
-    R->>R: 退出时清理回放绑定
+    G-->>R: 返回回放结果或传播异常
 ```
 
-### 3.4 写入归属
+### 3.4 TC Piecewise CUDA Graph 回放
+
+SGLang 的 `TcPiecewiseCudaGraphBackend` 用 `torch.compile` 分割前向。CUDA DSA 在这条图路径使用 MLA。Indexer split op 先提交本层 Indexer 写入，attention split op `unified_attention_with_output()` 或对应的融合 split op 再调用 DSA backend，进入 Python `set_mla_kv_buffer()` 提交 MLA KV 写入。编译器将这些 split op 保留在 CUDA Graph 子图之间，真实回放时执行它们的函数体。
+
+1. `PrefillCudaGraphRunner.capture()` 标记符合 CUDA DSA 约束的 `tc_piecewise` runner。编译和启动 warmup 发生在绑定缓存实例的 setter 之前。`capture()` 内暂停本轮 saver 绑定，退出时恢复。
+2. TP worker 为本轮设置外部 GET 的 consumer index。Indexer split op 读取前缀时经 `IndexKeyCache.get_buffer()` 等待本层数据就绪。这个等待由 SGLang 的缓存读取接口执行，使用设备池已注册的 UCM counter。只做 GET 的批次也走同一读取路径。
+3. KV setter 调用原写入方法后，复用 eager 的 UCM setter 包装调用 `save_layer(layer_id)`。Saver 在当前 stream 上记录 ready event，交给第 3.2 节的后台提交和等待线程。若本轮没有保存计划，setter 只执行缓存写入。
+
+SGLang 必须能为目标模型和 attention backend 成功捕获并回放 `tc_piecewise` prefill。它因本轮形状转入 eager 时，setter 继续使用同一个保存计划。`CP=8 + interleave` 的 `sglang_asu_mix.sh` 用于验证 eager。验证 `tc_piecewise` 需要在 `attn_cp_size=1` 的可捕获 CUDA DSA 配置上显式选择 `--cuda-graph-backend-prefill tc_piecewise`。
+
+### 3.5 写入归属
 
 TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名空间里的完整本地页。TP 复制布局沿用 `_dump_ranks` 识别出的共享 Store 域，首版由域内固定 owner 提交写入。各 rank 按同一逻辑批次顺序登记计划。TP 汇总对齐 FIFO 顺序，各 rank 的 `save_index` 用于本地查表。
 
@@ -320,25 +361,25 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 
 ## 5. Store 接口分工
 
-沿用原 KvLinker 设计。查询走父类的 `lookup()`，由选中的 Store 判断页是否命中。直连 ASU 沿用 KvClient 的页级 EXISTS 契约。Linker 的保存回执由本次前向结果和逐层 PUT 的任务结果决定，用于树侧确认和源页回收。
+外部查询由 `UcmDirectLinker.lookup()` 发起。Adapter 将页 key 转为各 Store group 的 block ID，对 DSA 的完整页调用 `lookup_on_prefix()`，取各组共同的连续命中边界。直连 ASU 按页对应的远端 key 执行 EXISTS，并把连续命中页数转换为最后一个命中页的下标，`-1` 表示连续命中页数为零。外部查询结果用于选择可恢复前缀。保存回执由本次前向结果和逐层 PUT 任务结果共同决定，用于树侧确认和源页回收。
 
 ## 6. SGLang 接入与 UCM patch
 
-`sglang_ori` 的 cache registry 注册了逐层 GET counter。逐层 PUT 所需的接入挂到 UCM 已有的 `ENABLE_UCM_PATCH=1` 和 `patch/v0520` 入口。首版以该基线的以下位置接入。
+逐层 PUT 通过 `ENABLE_UCM_PATCH=1` 启用 SGLang 兼容补丁。UCM 为 v0.5.20 加载 `patch/v0520`，为 v0.5.21 加载 `patch/v0521`。两个版本各自适配缓存工厂，共用 `v0520/layerwise_put_patch.py` 中的逐层 PUT hook。下表列出对应的 SGLang 源码接入点。
 
 | SGLang 位置 | UCM patch 动作 |
 | --- | --- |
-| `mem_cache/registry.py` 的 `_create_unified_radix_cache()` | 扩展现有 `v0520/registry_patch.py`。选中 `UcmLayerWiseLinker` 时为缓存实例安装 `_CachePut`，并为 TP worker 绑定对应 saver。保留现有动态加载和 GET counter 注册 |
+| `mem_cache/registry.py` 的缓存工厂。v0.5.20 为 `_create_unified_radix_cache()`，v0.5.21 为 `create_unified_radix_cache()` | 各版本的 `registry_patch.py` 构造动态 Linker，并为设备池和 TP worker 注册逐层 GET counter。选中 `UcmLayerWiseLinker` 且满足逐层 PUT 条件时，为缓存实例安装 `_CachePut`，并为 TP worker 绑定 saver |
 | `managers/scheduler.py` 的 `Scheduler.run_batch()` | 为带 prefill 输入的生成批次记录保存上下文，解析输入后调用 `_CachePut.prepare()` 并填写 `batch.save_index`，收尾时登记前向结果并复位编号 |
 | `managers/tp_worker.py` 的 `TpModelWorker.forward_batch_generation()` | 读取 `batch.save_index` 并绑定 saver，再调用原方法，在 `finally` 清除绑定 |
-| `mem_cache/memory_pool.py` 的 DSA KV pool setter | 在选中逐层子类的 DSA 实例上包装 `set_mla_kv_buffer()`（来自 `MLATokenToKVPool`）。eager 前向中，该层 Indexer 已提交且原 setter 成功提交 KV 后，调用已激活 saver 的 `save_layer(layer.layer_id)`。Graph 捕获沿用原 setter 的 KV 写入，逐层保存由回放 hook 触发 |
-| `model_executor/runner/prefill_cuda_graph_runner.py` 与 DSA 层的 `self_attn()` 边界 | 在 Graph 捕获之前安装 Breakable host hook，捕获时登记层边界，实际 replay 时绑定本轮 saver 和加载 counter。Graph 与 eager 按各自挂点触发逐层保存 |
-| `mem_cache/allocator/paged.py` 的 `PagedTokenToKVPoolAllocator._release_page_ids()` | 该基线的 `free()`、`free_page_ids()` 及批量释放汇合于此。对启用逐层 PUT 的 allocator 实例记录页 pin，延迟仍被 pin 的页进入可分配列表，最后一次 unpin 时转交原释放逻辑 |
-| `UnifiedCacheLinkerWrapper` 与 `UnifiedRadixCache.check_hicache_events()` | 接入页规划、pin 与回执消费。在现有 TP 汇总中增加已完成批次的 FIFO 前缀，沿用现有 load/offload ACK 和节点锁流程。基线的 cache reset 先调用 Linker reset，沿用这条路径在 allocator 清空前排空写任务 |
+| `mem_cache/memory_pool.py` 的 DSA KV pool setter | 在选中逐层子类的 DSA 实例上包装 `set_mla_kv_buffer()`。eager、Breakable 和 `tc_piecewise` 都由 setter 在本层两池写入提交后调用 `save_layer(layer.layer_id)` |
+| `model_executor/runner/prefill_cuda_graph_runner.py` 的 `capture()` | 标记两个受支持的 Graph backend，并暂停捕获和 warmup 期间的保存绑定。两个 backend 的回放都通过 SGLang 原生 eager break 或 split op 执行缓存 getter 和 setter |
+| `mem_cache/allocator/paged.py` 的 `PagedTokenToKVPoolAllocator._release_page_ids()` | `free()`、`free_page_ids()` 及批量释放汇合于此。对启用逐层 PUT 的 allocator 实例记录页 pin，延迟仍被 pin 的页进入可分配列表，最后一次 unpin 时转交原释放逻辑 |
+| `UnifiedCacheLinkerWrapper` 与 `UnifiedRadixCache.check_hicache_events()` | 接入页规划、pin 与回执消费。在现有 TP 汇总中增加已完成批次的 FIFO 前缀，沿用现有 load/offload ACK 和节点锁流程。SGLang 的 cache reset 先调用 Linker reset，UCM 在该阶段排空写任务，再由 SGLang 清空 allocator |
 
 普通和 overlap 路径共用 Scheduler 的 `resolve_forward_inputs()` 挂点。解析输入后为本批准备一次计划，Scheduler 负责正常返回或异常时的批次结算。PD mux 的 split-prefill 使用独立的 `forward_batch_split_prefill()` 路径，由树侧触发普通 PUT。
 
-启用逐层子类时沿用原 CUDA Graph 配置。UCM patch 从已选中的动态 Linker 配置识别逐层模式，在 Graph capture 前安装回放挂点，实际 cache registry 初始化后才绑定 Linker。单独验证 eager 时可用基线已有的 `--disable-prefill-cuda-graph`。
+启用逐层子类时沿用原 CUDA Graph 配置。UCM patch 从已选中的动态 Linker 配置识别逐层模式，cache registry 初始化后绑定 Linker、设备池 counter 和 setter。单独验证 eager 时可用 SGLang 的 `--disable-prefill-cuda-graph`。
 
 启动参数沿用 `--enable-unified-cache-external-linker --unified-cache-external-linker-backend dynamic`。用 `--unified-cache-external-linker-config` 选中子类并传入已有 UCM 配置。
 
@@ -354,5 +395,5 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 
 1. **Adapter**。用测试替身验证普通 PUT 和逐层 PUT 生成相同的 block ID、shard index 和片段描述符，验证准备只发生一次，并覆盖部分提交失败时已提交句柄恰好回收一次。
 2. **子类与计划**。覆盖两批交错、无计划前向、前向抛错、缺层和重复层、提前 ACK、非写入 rank，以及 `reset()` 和 `close()`。普通节点沿用普通 PUT，逐层节点按批次回执发布 ACK。验证前向退出后绑定已清除，源页 lease 和节点锁在各自的安全点释放。
-3. **SGLang 接入**。在 `sglang_ori` 基线上验证 eager、Breakable 实际 replay，以及同一 Breakable runner 因批次形状转入 eager 的路径。对比普通与 chunked prefill，覆盖普通和 overlap 调度，再验证单机 TP。检查 capture 和 warmup 不发出 PUT，实际回放每个预期层只提交一次。有外部 GET 的 Breakable replay 验证按层等待后再消费 KV。验证有 prefill 和 decode 请求的批次只为 prefill 请求规划逐层保存，纯 decode 和无逐层挂点的 prefill Graph 走普通 PUT。普通与逐层写完成后使用现有 GET 比较结果。注入一个 rank 写失败，检查 TP 汇总与树侧 ACK。
+3. **SGLang 接入**。分别在 SGLang v0.5.20 和 v0.5.21 上验证 eager、Breakable 实际回放、`tc_piecewise` 实际回放，以及两个 Graph runner 因批次形状转入 eager 的路径。对比普通与 chunked prefill，覆盖普通和 overlap 调度，再验证单机 TP。检查 capture 和 warmup 不产生 PUT 入队。同一 Graph 连续回放不同 `save_index` 的批次，检查各批每个预期层只入队一次，并验证写入 rank 的 ready event 覆盖 Indexer 和 KV 两池写入。验证只有 GET 的回放也通过 getter 在消费缓存前按层等待。注入回放异常，检查 saver 的绑定被清理，以及已提交的任务回收后发布失败回执。验证有 prefill 和 decode 请求的批次只为 prefill 请求规划逐层保存，纯 decode 和无逐层挂点的 prefill Graph 走普通 PUT。普通与逐层写完成后使用现有 GET 比较结果。注入一个 rank 写失败，检查 TP 汇总与树侧 ACK。
 4. **IO 与计算重叠**。让等待线程阻塞在早期层的 `wait()`，确认 offload worker 仍能提交后续层和下一批。用 GPU 时间线对比本层写入与后续层前向区间，沿用现有 prefill TTFT 度量。

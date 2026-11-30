@@ -1,6 +1,7 @@
 #define private public
 #include "fake/fake_trans_provider.h"
 #undef private
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -272,6 +273,43 @@ TEST(FakeTransProviderTest, NamespaceIsolatesStoreLoadQueryAndDeleteForTheSameKe
     target.fill(0);
     execute(KvRetrieveProtocol{}, load);
     EXPECT_EQ(target, second);
+    std::error_code errorCode;
+    std::filesystem::remove_all(path, errorCode);
+}
+
+TEST(FakeTransProviderTest, PublishesDsaShardOnlyAfterAllFragmentsAreWritten)
+{
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("asu-fake-dsa-" +
+                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    FakeTransProviderConfig config;
+    config.storePath = path.string();
+    config.dsaLayers = 2;
+    config.dsaKvSize = 512;
+    config.dsaIndexerSize = 256;
+    {
+        FakeTransProvider writer(config);
+        FakeTransProvider reader(config);
+        BinaryKey key{};
+        alignas(512) std::array<char, 512> src;
+        alignas(512) std::array<char, 256> dst{};
+        src.fill('x');
+        const auto address = reinterpret_cast<std::uint64_t>(src.data());
+        ASSERT_TRUE(writer.StoreBytes(1, key, 1536, address, 256));
+        EXPECT_FALSE(reader.ExistsKey(1, key));
+        ASSERT_TRUE(writer.StoreBytes(1, key, 0, address, 512));
+        ASSERT_TRUE(writer.StoreBytes(1, key, 512, address, 512));
+        EXPECT_FALSE(reader.ExistsKey(1, key));
+        EXPECT_FALSE(writer.StoreBytes(1, key, 1024, address, 128));
+        EXPECT_FALSE(reader.ExistsKey(1, key));
+        ASSERT_TRUE(writer.StoreBytes(1, key, 1024, address, 256));
+        ASSERT_TRUE(reader.ExistsKey(1, key));
+        ASSERT_TRUE(reader.LoadBytes(1, key, 1536,
+                                     reinterpret_cast<std::uint64_t>(dst.data()), 256));
+        EXPECT_TRUE(std::equal(dst.begin(), dst.end(), src.begin()));
+        ASSERT_TRUE(reader.DeleteKey(1, key));
+        EXPECT_FALSE(writer.ExistsKey(1, key));
+    }
     std::error_code errorCode;
     std::filesystem::remove_all(path, errorCode);
 }

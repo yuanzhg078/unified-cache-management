@@ -385,39 +385,24 @@ def test_scheduler_sets_index_after_resolve_and_clears_on_exception():
     linker.finish_forward.assert_called_once_with(7, False)
 
 
-def test_breakable_hooks_capture_boundaries_and_use_live_replay_context(monkeypatch):
-    callbacks = []
-    actions = []
-
-    def eager_on_graph(enabled):
-        assert enabled
-
-        def decorate(fn):
-            def register(layer):
-                callbacks.append((fn, layer))
-                fn(layer)
-
-            return register
-
-        return decorate
-
-    class Backend:
+@pytest.fixture
+def graph_backends(monkeypatch):
+    class BreakableBackend:
         pass
 
-    class DecoderLayer:
-        def __init__(self):
-            self.self_attn = SimpleNamespace(
-                layer_id=7, forward=lambda: actions.append("kv")
-            )
+    class TcPiecewiseBackend:
+        pass
 
     deps = {
         "model_executor.runner_backend.breakable_cuda_graph_backend": {
-            "BreakableCudaGraphBackend": Backend
+            "BreakableCudaGraphBackend": BreakableBackend
         },
-        "model_executor.runner_backend_utils.breakable_cuda_graph": {
-            "eager_on_graph": eager_on_graph
+        "model_executor.runner_backend.tc_piecewise_cuda_graph_backend": {
+            "TcPiecewiseCudaGraphBackend": TcPiecewiseBackend
         },
-        "models.deepseek_v2": {"DeepseekV2DecoderLayer": DecoderLayer},
+        "mem_cache.hicache_storage": {
+            "PoolName": SimpleNamespace(KV="kv", INDEXER="indexer")
+        },
     }
     for module, exports in deps.items():
         monkeypatch.setitem(
@@ -425,45 +410,104 @@ def test_breakable_hooks_capture_boundaries_and_use_live_replay_context(monkeypa
         )
     monkeypatch.setattr(patch_module, "_selected", lambda _: True)
     monkeypatch.setattr(patch_module, "_layerwise_save_skip_reason", lambda _: None)
+    return {"breakable": BreakableBackend, "tc_piecewise": TcPiecewiseBackend}
 
-    class Runner:
-        backend = Backend()
 
-        def capture(self):
-            layer.self_attn.forward()
-
-        def execute(self):
-            fn, layer_id = callbacks[0]
-            fn(layer_id)
-            actions.append("replayed kv")
-            fn, layer_id = callbacks[1]
-            fn(layer_id)
-
-    layer = DecoderLayer()
-    wait = lambda index: actions.append(("get", index))
-    runner = Runner()
-    runner.model_runner = SimpleNamespace(
-        server_args=None,
-        model=SimpleNamespace(modules=lambda: [layer]),
-        token_to_kv_pool=SimpleNamespace(
-            start_layer=7, layer_transfer_counter=SimpleNamespace(wait_until=wait)
+@pytest.mark.parametrize("backend_name", ["breakable", "tc_piecewise"])
+def test_prefill_graph_uses_setter_on_replay(monkeypatch, graph_backends, backend_name):
+    actions = []
+    layer = SimpleNamespace(layer_id=7)
+    pool = SimpleNamespace(
+        start_layer=7,
+        layer_transfer_counter=SimpleNamespace(
+            wait_until=lambda index: actions.append(("get", index))
         ),
+        set_mla_kv_buffer=lambda layer: actions.append(("kv", layer.layer_id)),
     )
-    patch_module._patch_graph(Runner)
-    original = layer.self_attn.forward
-    runner.capture()
-    assert layer.self_attn.forward is original
-    assert actions == ["kv"]
+    attn_backend = SimpleNamespace(
+        get_indexer_metadata=lambda layer_id, batch: actions.append(
+            ("indexer", layer_id)
+        )
+    )
     saver = SimpleNamespace(
         save_layer=lambda layer_id: actions.append(("put", layer_id))
     )
+
+    class Runner:
+        backend = graph_backends[backend_name]()
+
+        def capture(self):
+            self.run_layer()
+
+        def execute(self, *, fail=False):
+            self.run_layer()
+            if fail:
+                raise RuntimeError("replay failed")
+
+        def run_layer(self):
+            attn_backend.get_indexer_metadata(layer.layer_id, object())
+            pool.set_mla_kv_buffer(layer)
+
+    is_compiling = Mock(return_value=False)
+    monkeypatch.setattr(
+        patch_module.torch,
+        "compiler",
+        SimpleNamespace(is_compiling=is_compiling),
+        raising=False,
+    )
+
+    runner = Runner()
+    runner.model_runner = SimpleNamespace(
+        server_args=None,
+        token_to_kv_pool=pool,
+        attn_backend=attn_backend,
+        prefill_cuda_graph_runner=runner,
+    )
+    worker = SimpleNamespace(model_runner=runner.model_runner)
+    cache = SimpleNamespace(
+        protected_size=lambda: 0,
+        token_to_kv_pool_allocator=SimpleNamespace(_release_page_ids=Mock()),
+    )
+    linker = SimpleNamespace(
+        pools={"kv", "indexer"}, saver=saver, _tp_rank=0, _save_owner=True
+    )
+    original_execute = Runner.execute
+    patch_module._patch_graph(Runner)
+    assert Runner.execute is original_execute
+    runner.capture()
+    original_indexer_metadata = attn_backend.get_indexer_metadata
+    patch_module.bind(cache, worker, linker)
+    assert worker._ucm_layerwise_saver is saver
+    assert attn_backend.get_indexer_metadata is original_indexer_metadata
+
+    actions.clear()
     token = patch_module._active_saver.set(saver)
     try:
-        runner.execute()
+        runner.capture()
+        assert actions == [("indexer", 7), ("kv", 7)]
+        assert patch_module._active_saver.get() is saver
+        actions.clear()
+
+        if backend_name == "tc_piecewise":
+            is_compiling.return_value = True
+            runner.execute()
+            assert actions == [("indexer", 7), ("kv", 7)]
+            is_compiling.return_value = False
+            actions.clear()
+
+        with pytest.raises(RuntimeError, match="replay failed"):
+            runner.execute(fail=True)
+        assert actions == [("indexer", 7), ("kv", 7), ("put", 7)]
+        actions.clear()
+
+        runner.run_layer()
+        assert actions == [("indexer", 7), ("kv", 7), ("put", 7)]
     finally:
         patch_module._active_saver.reset(token)
-    assert actions == ["kv", ("get", 0), "replayed kv", ("put", 7)]
-    assert patch_module._replaying_graph.get() is None
+
+    actions.clear()
+    runner.execute()
+    assert actions == [("indexer", 7), ("kv", 7)]
 
 
 def test_mix_interleave_cp_prefill_accepts_both_dsa_setter_paths(monkeypatch):

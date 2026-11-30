@@ -27,3 +27,7 @@ class StoreNotFoundError(RuntimeError):
 
 class StoreUnhealthyError(RuntimeError):
     pass
+
+
+class StoreTimeoutError(RuntimeError):
+    pass

@@ -43,6 +43,9 @@ struct FakeTransProviderConfig {
     bool completeImmediately{false};
     std::int32_t deviceId{0};
     std::size_t workerThreads{4};
+    std::size_t dsaLayers{0};
+    std::size_t dsaKvSize{0};
+    std::size_t dsaIndexerSize{0};
 };
 
 class FakeTransProvider : public TransProvider {
@@ -80,6 +83,7 @@ private:
     };
 
     class WorkerPool;
+    class ShardPublication;
 
     struct RegisteredMemory {
         std::uintptr_t providerAddr{0};
@@ -114,6 +118,7 @@ private:
     std::atomic<std::uintptr_t> nextMrHandle_{1};
     std::mutex registeredMemoryMu_;
     std::unordered_map<MRHandle, RegisteredMemory> registeredMemories_;
+    std::unique_ptr<ShardPublication> publication_;
     std::unique_ptr<WorkerPool> workerPool_;
 };
 

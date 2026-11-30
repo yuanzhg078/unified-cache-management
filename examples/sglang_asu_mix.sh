@@ -8,6 +8,16 @@ log_dir=${LOG_DIR:-/home/wq/logs/0520}
 python_bin=${PYTHON_BIN:-python}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}
+disaggregation_args=(--disaggregation-mode null)
+if [[ ${UCM_DSA_CACHE_LAYER_SPLIT:-0} == 1 ]]; then
+  export UCM_DSA_CACHE_LAYER_SPLIT=1
+  disaggregation_args=(
+    --disaggregation-mode prefill
+    --disaggregation-transfer-backend mooncake
+    --enable-dsa-cache-layer-split
+    --disable-prefill-cuda-graph
+  )
+fi
 
 if [[ ! -f "$ucm_config_file" || ! -r "$ucm_config_file" ]]; then
   printf 'Cannot read UCM config: %s\n' "$ucm_config_file" >&2
@@ -64,7 +74,7 @@ print(json.dumps({
   --watchdog-timeout 3600 \
   --page-size 64 \
   --chunked-prefill-size 16384 \
-  --disaggregation-mode null \
+  "${disaggregation_args[@]}" \
   --enable-unified-cache-external-linker \
   --unified-cache-external-linker-backend dynamic \
   --unified-cache-external-linker-config "$linker_config" \

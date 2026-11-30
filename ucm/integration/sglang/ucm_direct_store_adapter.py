@@ -16,6 +16,7 @@ import numpy as np
 import yaml
 
 from ucm.store.factory_v1 import UcmConnectorFactoryV1
+from ucm.store.pipeline.errors import StoreTimeoutError
 from ucm.store.ucmstore_v1 import Task, UcmKVStoreBaseV1
 
 logger = logging.getLogger(__name__)
@@ -147,6 +148,19 @@ class UcmDirectStoreAdapter:
         self._identity = dict(identity)
         self._block_identity_prefix = self._identity_suffix()
         self._store_config = copy.deepcopy(store_config)
+        if self._identity.get("dsa_layer_split") is not None:
+            if (
+                connector_name != "UcmPipelineStore"
+                or module_path
+                or self._store_config.get("store_pipeline") != "ASU"
+                or self._store_config.get("asu_trans_provider_backend") != "fake"
+            ):
+                raise ValueError(
+                    "UCM DSA layer split requires the ASU fake provider with "
+                    "complete-shard publication."
+                )
+            self._store_config["asu_dsa_layer_split"] = True
+            self._store_config.setdefault("asu_wait_timeout_ms", 10_000)
         # Forward GPU events only for the stock Cache|Posix pipeline. Custom
         # Stores and other pipelines use the CPU-wait fallback.
         self.supports_transfer_prerequisite = (
@@ -335,6 +349,12 @@ class UcmDirectStoreAdapter:
         ]
         if not self._identity.get("rank_replicated", False):
             parts.append(f"tp{int(self._identity.get('tp_rank', 0))}")
+        layout = self._identity.get("dsa_layer_split")
+        if layout is not None:
+            layout_digest = hashlib.sha256(
+                json.dumps(layout, separators=(",", ":")).encode("ascii")
+            ).hexdigest()[:16]
+            parts.append(f"dsa-layer-split-v1-{layout_digest}")
         return "_".join(parts)
 
     def _store_unique_id(
@@ -861,6 +881,7 @@ class UcmDirectStoreAdapter:
         is_offload: bool,
         logical_layer: int | None = None,
         prerequisite_handle: int = 0,
+        on_submit_error: Callable[[Exception], None] | None = None,
     ) -> list[_StoreTask]:
         tasks: list[_StoreTask] = []
         for item in prepared:
@@ -903,12 +924,16 @@ class UcmDirectStoreAdapter:
                     )
                     task = operation(*args, **transfer_options)
                     tasks.append(_StoreTask(item.store, task, addresses))
-            except Exception:
+            except Exception as error:
+                if on_submit_error is not None:
+                    on_submit_error(error)
                 # A later layer, batch or group can fail after earlier tasks
                 # started. Reap those handles before their device buffers can
                 # be reused by the caller.
                 try:
                     self.wait(tasks)
+                except StoreTimeoutError:
+                    raise
                 except Exception:
                     logger.exception(
                         "UCM partially submitted transfer failed while draining"
@@ -931,12 +956,15 @@ class UcmDirectStoreAdapter:
         prepared: dict[int, list[_PreparedStoreTransfer]],
         logical_layer: int,
         prerequisite_handle: int = 0,
+        *,
+        on_submit_error: Callable[[Exception], None] | None = None,
     ) -> list[_StoreTask]:
         return self._submit_prepared(
             prepared.get(logical_layer, []),
             is_offload=False,
             logical_layer=logical_layer,
             prerequisite_handle=prerequisite_handle,
+            on_submit_error=on_submit_error,
         )
 
     def submit_offload(
@@ -955,7 +983,7 @@ class UcmDirectStoreAdapter:
             try:
                 item.store.wait(item.task)
             except Exception as error:
-                if first_error is None:
+                if first_error is None or isinstance(error, StoreTimeoutError):
                     first_error = error
         if first_error is not None:
             raise first_error

@@ -1,4 +1,4 @@
-"""SGLang 0.5.20 hooks for the opt-in UCM layerwise PUT linker."""
+"""SGLang 0.5.20 and 0.5.21 hooks for the opt-in UCM layerwise PUT linker."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ logger = init_logger(__name__)
 
 _scheduled_save = ContextVar("ucm_scheduled_save", default=None)
 _active_saver = ContextVar("ucm_active_saver", default=None)
-_replaying_graph = ContextVar("ucm_replaying_prefill_graph", default=None)
 
 
 @dataclass
@@ -171,7 +170,11 @@ def bind(cache, worker, linker):
     # A disabled prefill graph can be represented by the eager runner itself.
     has_graph = graph is not None and graph is not getattr(runner, "eager_runner", None)
     reason = _layerwise_save_skip_reason(runner)
-    if reason is None and set(linker.pools) != {PoolName.KV, PoolName.INDEXER}:
+    if (
+        reason is None
+        and getattr(linker, "_owned_layers", None) != ()
+        and set(linker.pools) != {PoolName.KV, PoolName.INDEXER}
+    ):
         reason = f"requires KV and Indexer pools, got {list(linker.pools)}"
     if reason is None and has_graph and not getattr(graph, "_ucm_layerwise_put", False):
         backend = type(getattr(graph, "backend", graph)).__name__
@@ -188,12 +191,15 @@ def bind(cache, worker, linker):
     worker._ucm_layerwise_saver = linker.saver
     pool = runner.token_to_kv_pool
     set_kv = pool.set_mla_kv_buffer
+    uses_tc_piecewise = has_graph and graph._ucm_tc_piecewise
 
     @wraps(set_kv)
     def set_mla_kv_buffer(layer, *args, **kwargs):
         result = set_kv(layer, *args, **kwargs)
+        if uses_tc_piecewise and torch.compiler.is_compiling():
+            return result
         saver = _active_saver.get()
-        if saver is not None and _replaying_graph.get() is None:
+        if saver is not None:
             saver.save_layer(layer.layer_id)
         return result
 
@@ -296,77 +302,32 @@ def _patch_graph(runner_cls):
     from sglang.srt.model_executor.runner_backend.breakable_cuda_graph_backend import (
         BreakableCudaGraphBackend,
     )
-    from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import (
-        eager_on_graph,
+    from sglang.srt.model_executor.runner_backend.tc_piecewise_cuda_graph_backend import (
+        TcPiecewiseCudaGraphBackend,
     )
 
-    capture, execute = runner_cls.capture, runner_cls.execute
+    capture = runner_cls.capture
 
     @wraps(capture)
     def capture_prefill(self, *args, **kwargs):
         self._ucm_layerwise_put = (
             _selected(self.model_runner.server_args)
-            and isinstance(self.backend, BreakableCudaGraphBackend)
+            and isinstance(
+                self.backend, (BreakableCudaGraphBackend, TcPiecewiseCudaGraphBackend)
+            )
             and _layerwise_save_skip_reason(self.model_runner) is None
         )
         if not self._ucm_layerwise_put:
             return capture(self, *args, **kwargs)
 
-        from sglang.srt.models.deepseek_v2 import DeepseekV2DecoderLayer
-
-        @eager_on_graph(True)
-        def wait_for_layer(layer_id):
-            replay = _replaying_graph.get()
-            if replay is not None and replay[0] is self and replay[2] is not None:
-                pool = self.model_runner.token_to_kv_pool
-                replay[2].wait_until(layer_id - pool.start_layer)
-
-        @eager_on_graph(True)
-        def save_layer(layer_id):
-            replay = _replaying_graph.get()
-            if replay is not None and replay[0] is self and replay[1] is not None:
-                replay[1].save_layer(layer_id)
-
-        def wrap_attention(forward, layer_id):
-            @wraps(forward)
-            def attention(*args, **kwargs):
-                wait_for_layer(layer_id)
-                output = forward(*args, **kwargs)
-                save_layer(layer_id)
-                return output
-
-            return attention
-
-        originals = []
+        self._ucm_tc_piecewise = isinstance(self.backend, TcPiecewiseCudaGraphBackend)
+        token = _active_saver.set(None)
         try:
-            for layer in self.model_runner.model.modules():
-                if isinstance(layer, DeepseekV2DecoderLayer):
-                    attn = layer.self_attn
-                    originals.append((attn, vars(attn).get("forward")))
-                    attn.forward = wrap_attention(attn.forward, attn.layer_id)
             return capture(self, *args, **kwargs)
         finally:
-            for attn, original in originals:
-                if original is None:
-                    del attn.forward
-                else:
-                    attn.forward = original
-
-    @wraps(execute)
-    def execute_prefill(self, *args, **kwargs):
-        if not getattr(self, "_ucm_layerwise_put", False):
-            return execute(self, *args, **kwargs)
-        pool = self.model_runner.token_to_kv_pool
-        token = _replaying_graph.set(
-            (self, _active_saver.get(), pool.layer_transfer_counter)
-        )
-        try:
-            return execute(self, *args, **kwargs)
-        finally:
-            _replaying_graph.reset(token)
+            _active_saver.reset(token)
 
     runner_cls.capture = capture_prefill
-    runner_cls.execute = execute_prefill
 
 
 def apply():

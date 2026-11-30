@@ -250,6 +250,14 @@ kv::TransportConfig BuildTransportConfig(const Config& config, std::size_t index
         transportConfig.attrs["fake_backend.complete_immediately"] =
             config.fakeBackendCompleteImmediately ? "true" : "false";
         transportConfig.attrs["fake_backend.device_id"] = std::to_string(fakeDeviceId);
+        if (config.dsaLayerSplit) {
+            transportConfig.attrs["fake_backend.dsa_layers"] =
+                std::to_string(config.blockSize / config.shardSize);
+            transportConfig.attrs["fake_backend.dsa_indexer_size"] =
+                std::to_string(config.tensorSizes[0]);
+            transportConfig.attrs["fake_backend.dsa_kv_size"] =
+                std::to_string(config.tensorSizes[1]);
+        }
         if (transportConfig.endpoints.empty()) {
             kv::NodeEndpoint endpoint;
             endpoint.ip = "fake_backend";
@@ -604,6 +612,7 @@ private:
         inConfig.GetNumber("block_size", config.blockSize);
         inConfig.GetNumber("device_id", config.deviceId);
         inConfig.Get("tensor_layout", config.tensorLayout);
+        inConfig.Get("asu_dsa_layer_split", config.dsaLayerSplit);
         std::string providerBackend;
         if (TryGetStringLike(inConfig, "asu_trans_provider_backend", providerBackend)) {
             config.transProviderType = ParseTransProviderBackend(providerBackend);
@@ -676,6 +685,15 @@ private:
 
     Status CheckConfig(const Config& config)
     {
+        if (config.dsaLayerSplit &&
+            (config.tensorLayout != kSglangL1Layout || config.tensorSizes.size() != 2 ||
+             config.transProviderType != kv::TransProviderType::FAKE ||
+             config.fakeBackendCompleteImmediately || !config.configPath.empty() ||
+             !config.viewServiceAddrs.empty() || config.asuIds.size() != 1 ||
+             config.deviceId < 0 || config.sharedProviderMode != 0)) {
+            return Status::InvalidParam(
+                "DSA layer split requires sglang_l1 and one dedicated fake ASU node with IO enabled");
+        }
         if (config.gpuKvBufferAddrs.size() != config.gpuKvBufferSizes.size()) {
             return Status::InvalidParam("GPU KV cache address/size list lengths differ");
         }
