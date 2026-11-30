@@ -48,6 +48,7 @@ router_port=${ROUTER_PORT:-31345}
 bootstrap_port=${BOOTSTRAP_PORT:-31145}
 p_dist_port=${P_DIST_PORT:-31500}
 d_dist_port=${D_DIST_PORT:-31501}
+prefill_bootstrap_url="http://$host:$bootstrap_port/route?prefill_dp_rank=-1&prefill_cp_rank=-1&target_tp_rank=-1&target_pp_rank=-1"
 
 # 132 (fbs-h20-01) mapping: odd mlx5 ports for Mooncake, GPU i <-> mlx5_(2i+1).
 p_ib_device=${P_IB_DEVICE:-mlx5_1,mlx5_3,mlx5_5,mlx5_7}
@@ -90,9 +91,9 @@ stop_all() {
 }
 
 wait_ready() {
-  local role=$1 url=$2 log_file=$3 waited=0
+  local role=$1 url=$2 log_file=$3 pid_role=${4:-$1} waited=0
   until http_ok "$url"; do
-    if ! pid_alive "$state_dir/$role.pid"; then
+    if ! pid_alive "$state_dir/$pid_role.pid"; then
       printf '%s exited before it became ready; tail of %s:\n' "$role" "$log_file" >&2
       tail -n 40 "$log_file" >&2 || true
       return 1
@@ -173,7 +174,8 @@ start_prefill() {
   log "starting prefill: GPU $p_base_gpu..$((p_base_gpu + p_tp - 1)), TP/CP $p_tp, layer split=$layer_split"
   (
     export PORT=$p_port TP_SIZE=$p_tp ATTN_CP_SIZE=$p_tp BASE_GPU_ID=$p_base_gpu
-    export DIST_INIT_ADDR=127.0.0.1:$p_dist_port IB_DEVICE=$p_ib_device BOOTSTRAP_PORT=$bootstrap_port
+    # SGLang also uses the dist-init host to register prefill ranks.
+    export DIST_INIT_ADDR="$host:$p_dist_port" IB_DEVICE=$p_ib_device BOOTSTRAP_PORT=$bootstrap_port
     export DISAGGREGATION_MODE=prefill UCM_DSA_CACHE_LAYER_SPLIT=$layer_split
     export MODEL_PATH=$model_path PYTHON_BIN=$python_bin UCM_CONFIG_FILE=$ucm_config_file
     export LOG_DIR=$state_dir LOG_FILE=- EXTRA_ARGS=${P_EXTRA_ARGS:-}
@@ -266,6 +268,7 @@ do_start() {
   start_prefill
   start_decode
   if ! wait_ready prefill "http://$host:$p_port/health" "$state_dir/prefill.log" ||
+    ! wait_ready prefill-bootstrap "$prefill_bootstrap_url" "$state_dir/prefill.log" prefill ||
     ! wait_ready decode "http://$host:$d_port/health" "$state_dir/decode.log"; then
     stop_all
     exit 1
@@ -289,7 +292,11 @@ do_status() {
     esac
     if pid_alive "$state_dir/$role.pid"; then
       if http_ok "http://$host:$port/$path" || http_ok "http://127.0.0.1:$port/$path"; then
-        printf '%-8s running, ready   (port %s)\n' "$role" "$port"
+        if [[ $role == prefill ]] && ! http_ok "$prefill_bootstrap_url"; then
+          printf '%-8s running, bootstrap not ready (port %s)\n' "$role" "$bootstrap_port"
+        else
+          printf '%-8s running, ready   (port %s)\n' "$role" "$port"
+        fi
       else
         printf '%-8s running, not ready (port %s)\n' "$role" "$port"
       fi
@@ -306,6 +313,7 @@ do_status() {
 do_smoke() {
   local router=http://127.0.0.1:$router_port items=${SMOKE_ITEMS:-2000} body
   http_ok "$router/readiness" || die "router is not ready on port $router_port"
+  http_ok "$prefill_bootstrap_url" || die "prefill bootstrap is not ready; see $state_dir/prefill.log"
   body=$("$python_bin" -c '
 import json, sys
 n = int(sys.argv[1])
