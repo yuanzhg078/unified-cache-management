@@ -24,7 +24,6 @@
 #include "asu_store.h"
 #include <algorithm>
 #include <any>
-#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
@@ -36,7 +35,6 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 #include "kv_client.h"
 #include "kv_metrics/ucm_metrics_backend.h"
@@ -54,7 +52,6 @@ namespace {
 using AsuStatus = kv::Status;
 using AsuStatusCode = kv::StatusCode;
 constexpr char kSglangL1Layout[] = "sglang_l1";
-constexpr std::string_view kSglangL1KeyVersion = "sglang_l1:kv-first:v1:";
 
 // Observe the Store call, including validation failures before KV submission.
 template <typename Call>
@@ -90,23 +87,9 @@ std::size_t AlignUp(std::size_t value, std::size_t alignment)
     return ((value + alignment - 1) / alignment) * alignment;
 }
 
-std::uint64_t HashAsuKey(const Detail::BlockId& block)
+kv::CacheKey MakeAsuKey(const Detail::BlockId& block)
 {
-    static Detail::BlockIdHasher hasher;
-    return static_cast<std::uint64_t>(hasher(block));
-}
-
-kv::CacheKey MakeAsuKey(const Detail::BlockId& block, TensorLayout layout)
-{
-    std::uint64_t hash;
-    if (layout == TensorLayout::SGLANG_L1) {
-        std::array<char, kSglangL1KeyVersion.size() + Detail::BlockId{}.size()> identity;
-        std::memcpy(identity.data(), kSglangL1KeyVersion.data(), kSglangL1KeyVersion.size());
-        std::memcpy(identity.data() + kSglangL1KeyVersion.size(), block.data(), block.size());
-        hash = std::hash<std::string_view>{}(std::string_view(identity.data(), identity.size()));
-    } else {
-        hash = HashAsuKey(block);
-    }
+    const auto hash = static_cast<std::uint64_t>(Detail::BlockIdHasher{}(block));
     kv::BinaryKey key{};
     std::memcpy(key.data(), &hash, key.size());
     return kv::CacheKey::FromBytes(key);
@@ -250,14 +233,6 @@ kv::TransportConfig BuildTransportConfig(const Config& config, std::size_t index
         transportConfig.attrs["fake_backend.complete_immediately"] =
             config.fakeBackendCompleteImmediately ? "true" : "false";
         transportConfig.attrs["fake_backend.device_id"] = std::to_string(fakeDeviceId);
-        if (config.dsaLayerSplit) {
-            transportConfig.attrs["fake_backend.dsa_layers"] =
-                std::to_string(config.blockSize / config.shardSize);
-            transportConfig.attrs["fake_backend.dsa_indexer_size"] =
-                std::to_string(config.tensorSizes[0]);
-            transportConfig.attrs["fake_backend.dsa_kv_size"] =
-                std::to_string(config.tensorSizes[1]);
-        }
         if (transportConfig.endpoints.empty()) {
             kv::NodeEndpoint endpoint;
             endpoint.ip = "fake_backend";
@@ -612,7 +587,6 @@ private:
         inConfig.GetNumber("block_size", config.blockSize);
         inConfig.GetNumber("device_id", config.deviceId);
         inConfig.Get("tensor_layout", config.tensorLayout);
-        inConfig.Get("asu_dsa_layer_split", config.dsaLayerSplit);
         std::string providerBackend;
         if (TryGetStringLike(inConfig, "asu_trans_provider_backend", providerBackend)) {
             config.transProviderType = ParseTransProviderBackend(providerBackend);
@@ -685,15 +659,6 @@ private:
 
     Status CheckConfig(const Config& config)
     {
-        if (config.dsaLayerSplit &&
-            (config.tensorLayout != kSglangL1Layout || config.tensorSizes.size() != 2 ||
-             config.transProviderType != kv::TransProviderType::FAKE ||
-             config.fakeBackendCompleteImmediately || !config.configPath.empty() ||
-             !config.viewServiceAddrs.empty() || config.asuIds.size() != 1 ||
-             config.deviceId < 0 || config.sharedProviderMode != 0)) {
-            return Status::InvalidParam(
-                "DSA layer split requires sglang_l1 and one dedicated fake ASU node with IO enabled");
-        }
         if (config.gpuKvBufferAddrs.size() != config.gpuKvBufferSizes.size()) {
             return Status::InvalidParam("GPU KV cache address/size list lengths differ");
         }
@@ -984,7 +949,7 @@ private:
         std::vector<kv::CacheKey> keys;
         keys.reserve(num);
         for (std::size_t blockIndex = 0; blockIndex < num; ++blockIndex) {
-            keys.emplace_back(MakeAsuKey(blocks[blockIndex], tensorLayout_));
+            keys.emplace_back(MakeAsuKey(blocks[blockIndex]));
         }
         return keys;
     }
@@ -1002,7 +967,7 @@ private:
                 return Status::InvalidParam("invalid tensor addr count({})", shard.addrs.size());
             }
             const auto tensorOffsets = BuildTensorOffsets(shard.index);
-            const auto key = MakeAsuKey(shard.owner, tensorLayout_);
+            const auto key = MakeAsuKey(shard.owner);
             for (std::size_t tensorIndex = 0; tensorIndex < shard.addrs.size(); ++tensorIndex) {
                 kv::KVBuffer entry;
                 entry.key = key;

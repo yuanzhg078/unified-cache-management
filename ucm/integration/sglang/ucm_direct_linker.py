@@ -335,19 +335,30 @@ class UcmDirectLinker(UnifiedCacheLinker):
             "device_id": int(device_module.current_device()),
         }
         layers = getattr(self, "_owned_layers", None)
+        shared_dsa = (
+            params.pp_size == 1
+            and self._tp_size == 1
+            and not getattr(params, "mtp_draft_device_pools", ())
+            and self.pool_group.rank_replicated
+            and set(self.pools) == {PoolName.KV, PoolName.INDEXER}
+            and len(self._bundles) == 1
+            and len(self._bundles[0].tensor_size_list) == 2
+        )
         if layers is not None:
-            if layers and (
-                len(self._bundles) != 1 or len(self._bundles[0].tensor_size_list) != 2
-            ):
+            if layers and not shared_dsa:
                 raise ValueError(
                     "UCM DSA layer split requires uniform KV and Indexer shards."
                 )
-            identity["dsa_layer_split"] = (
-                params.attn_cp_size,
+            identity["dsa_layer_split"] = True
+        if shared_dsa and (
+            layers is not None
+            or self._bundles[0].layers == tuple(range(self.num_layers))
+        ):
+            identity["dsa_shared_layout"] = (
                 self.num_layers,
                 self.page_size,
-                layers,
-                tuple(bundle.tensor_size_list for bundle in self._bundles),
+                self._bundles[0].tensor_size_list,
+                str(self._kv_cache.dtype),
             )
         return UcmDirectStoreAdapter.from_config(extra_config or {}, identity)
 

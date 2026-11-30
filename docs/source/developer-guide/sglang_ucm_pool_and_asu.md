@@ -32,13 +32,13 @@ flowchart TD
 
 两条池记录仍各自提供显存地址。`_page_transfers()` 检查组内页 key 和命中策略一致，然后按 `[Indexer, KV]` 填地址列。Adapter 给 Store 传入 `tensor_layout="sglang_l1"`、`tensor_size_list=[8448, 73728]`、`shard_size=82176` 和 `block_size=6409728`。 [地址列构建](../../../ucm/integration/sglang/ucm_direct_linker.py#L506) · [Store 配置](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L469)
 
-`page_key` 标识逻辑页。Adapter 将缓存身份、`store_group` 和 `page_key` 一起哈希成 `block_id`，ASU 再用 `sglang_l1` 布局版本和 `block_id` 生成远端 key。同一个页如果属于多个 Store group，就会生成各组自己的 block ID 和远端 key。ASU 的 namespace 从 `kv_ns_ids` 配置取得，group 数量和 GPU 池数量各自独立于 namespace 配置。 [Block ID 生成](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L540) · [ASU key](../../../ucm/store/asu/cc/asu_store.cc#L99) · [Namespace 配置](../../../ucm/store/asu/cc/asu_store.cc#L211)
+`page_key` 标识逻辑页。Adapter 在普通路径把缓存身份、`store_group` 和 `page_key` 一起哈希成 `block_id`。共享 DSA 页改用全层布局身份和逻辑页 key 生成 `block_id`。AsuStore 直接哈希 `block_id` 得到远端 key，并按 `sglang_l1` 布局计算字节偏移。ASU 的 namespace 从 `kv_ns_ids` 配置取得。 [Block ID 生成](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L588) · [ASU key](../../../ucm/store/asu/cc/asu_store.cc#L90) · [共享 DSA 页设计](../../../sglang_ucm_dsa_cache_layer_split_design.md)
 
 ## ASU 把地址列映射到远端 offset
 
 一条 Store shard 记录对应某页在当前 group 的某个层位置，包含 `owner`（页的 block ID）、`index`（组内层下标）和 `addrs`（显存地址数组）。例如 78 层 DSA 的 `tensor_size_list` 是 `[8448, 73728]` 字节，每个 shard 都用同一张长度表。组包含部分模型层时，Adapter 负责把逻辑层号映射成组内 shard 下标。 [逐层地址与 shard 选择](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L834)
 
-ASU 的 `BuildKvBuffers()` 按 `tensorIndex` 同时取 `shard.addrs`、`tensorSizes` 和 `tensorOffsets`，每个地址片段生成一条 I/O entry，并按地址范围找到已注册的显存句柄。`BuildSglangL1TensorOffsets()` 倒序访问地址列，为每一列预留覆盖全部 shard 的连续范围，片段步长按 512 字节向上对齐。当前 DSA 的输入列为 `[Indexer, KV]`，因此远端先放 KV。 [ASU offset](../../../ucm/store/asu/cc/asu_store.cc#L856) · [I/O entry 构建](../../../ucm/store/asu/cc/asu_store.cc#L974)
+ASU 的 `BuildKvBuffers()` 按 `tensorIndex` 同时取 `shard.addrs`、`tensorSizes` 和 `tensorOffsets`，每个地址片段生成一条 I/O entry，并按地址范围找到已注册的显存句柄。`BuildSglangL1TensorOffsets()` 倒序访问地址列，为每一列预留覆盖全部 shard 的连续范围，片段步长按 512 字节向上对齐。当前 DSA 的输入列为 `[Indexer, KV]`，因此远端先放 KV。 [ASU offset](../../../ucm/store/asu/cc/asu_store.cc#L839) · [I/O entry 构建](../../../ucm/store/asu/cc/asu_store.cc#L957)
 
 | `tensorIndex` | 显存地址列 | 实际 I/O 长度 | 该页在组内第 `s` 层的远端 offset |
 | --- | --- | ---: | --- |

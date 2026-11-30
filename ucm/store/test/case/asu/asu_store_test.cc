@@ -26,12 +26,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <gtest/gtest.h>
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -1443,7 +1445,7 @@ TEST(UCAsuStoreTest, UsesMultiSegmentLayerwiseMlaTensorOffsets)
     }
 }
 
-TEST(UCAsuStoreTest, SglangL1UsesKvFirstOffsetsAndVersionedKeys)
+TEST(UCAsuStoreTest, SglangL1UsesKvFirstOffsetsAndHashesBlockIdDirectly)
 {
     constexpr std::size_t indexerSize = 8448;
     constexpr std::size_t indexerStride = 8704;
@@ -1477,7 +1479,10 @@ TEST(UCAsuStoreTest, SglangL1UsesKvFirstOffsetsAndVersionedKeys)
     const auto& written = state->lastStoreEntries;
     ASSERT_EQ(written.size(), 4);
     const auto& key = written.front().key;
-    EXPECT_NE(key, UC::AsuStore::MakeAsuKey(block, UC::AsuStore::TensorLayout::MLA));
+    const auto blockHash = static_cast<std::uint64_t>(UC::Detail::BlockIdHasher{}(block));
+    kv::BinaryKey expectedKey{};
+    std::memcpy(expectedKey.data(), &blockHash, expectedKey.size());
+    EXPECT_EQ(key, kv::CacheKey::FromBytes(expectedKey));
     const std::array<std::uint32_t, 4> expectedOffsets{
         2 * kvSize, 0, 2 * kvSize + indexerStride, kvSize,
     };

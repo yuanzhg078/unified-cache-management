@@ -42,7 +42,6 @@ struct Config {
     std::size_t blockSize{0};
     std::int32_t deviceId{-1};
     std::string tensorLayout;
-    bool dsaLayerSplit{false};
     kv::TransProviderType transProviderType{kv::TransProviderType::AICPU};
     std::string aicpuHcommProtocol;
     std::vector<std::string> aicpuLocalAddrs;

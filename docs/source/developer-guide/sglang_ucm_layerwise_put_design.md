@@ -2,7 +2,7 @@
 
 ## 1. 目标与首版范围
 
-给 `ucm/integration/sglang/ucm_direct_linker.py` 增加 `UcmLayerWiseLinker(UcmDirectLinker)`。DSA prefill 每产出一层的 KV 和 Indexer 数据，就允许后台提交这一层的 PUT，使它与后续层的前向计算重叠。逐层保存和普通 PUT 共享 UCM 的页 key、pool bundle、Store shard 布局和逐层 GET。通过已有 `dynamic` 后端显式选择子类。
+`UcmLayerWiseLinker(UcmDirectLinker)` 在 DSA prefill 产出一层的 KV 和 Indexer 后提交该层的 PUT，使 IO 与后续层前向重叠。逐层保存和普通 PUT 共享 UCM 的页 key、pool bundle、Store shard 布局和逐层 GET。通过已有 `dynamic` 后端选择子类。单节点 Fake ASU 的 DSA 共享页布局见 [DSA Cache Layer Split 设计](../../../sglang_ucm_dsa_cache_layer_split_design.md)。
 
 UCM 的逐层 PUT 接入适配 SGLang v0.5.20 和 v0.5.21。选用 `UcmLayerWiseLinker` 后，CUDA DSA 的 eager、Breakable 和 `tc_piecewise` prefill 可使用逐层 PUT，包括 chunked prefill。SGLang 根据模型、并行配置和本轮形状选择执行路径。逐层写使用普通 paged allocator、单机 TP、`PP=1`。两种 Graph 的适配场景使用 `attn_cp_size=1`。`examples/sglang_asu_mix.sh` 使用 TP=8、CP=8 的 `interleave` eager prefill。其他批次由树侧触发普通 PUT。
 
@@ -335,7 +335,7 @@ SGLang 必须能为目标模型和 attention backend 成功捕获并回放 `tc_p
 
 TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名空间里的完整本地页。TP 复制布局沿用 `_dump_ranks` 识别出的共享 Store 域，首版由域内固定 owner 提交写入。各 rank 按同一逻辑批次顺序登记计划。TP 汇总对齐 FIFO 顺序，各 rank 的 `save_index` 用于本地查表。
 
-`interleave` CP 沿用普通 PUT 的 block identity，其中包含 `attn_cp_rank`。每个 CP rank 由自己的 attention TP 组中的写入 rank 保存该命名空间的完整本地页。TP=8、CP=8 时，各 attention TP 组宽度为 1，因此每个 CP rank 各自写入。批次回执和节点 ACK 都通过现有 attention CP 和 attention TP 组取 `MIN`。
+在单节点 Fake ASU 的共享 DSA 页路径中，同一逻辑页的所有 CP rank 使用同一个 block ID，远端 shard 下标取模型层号。拆层时，每个写入 rank 只提交自己持有层的 KV 和 Indexer。完整副本模式使用相同的全层布局。以 CP1 持有第 39–77 层为例，第 39 层的地址来自本地 bundle 的第 0 行，PUT 和 GET 都向 ASU 传入远端 shard 39。批次回执和节点 ACK 继续通过 attention CP、attention TP 组取 `MIN`。
 
 ## 4. 回执、树侧 ACK 与资源回收
 
@@ -361,7 +361,7 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 
 ## 5. Store 接口分工
 
-外部查询由 `UcmDirectLinker.lookup()` 发起。Adapter 将页 key 转为各 Store group 的 block ID，对 DSA 的完整页调用 `lookup_on_prefix()`，取各组共同的连续命中边界。直连 ASU 按页对应的远端 key 执行 EXISTS，并把连续命中页数转换为最后一个命中页的下标，`-1` 表示连续命中页数为零。外部查询结果用于选择可恢复前缀。保存回执由本次前向结果和逐层 PUT 任务结果共同决定，用于树侧确认和源页回收。
+外部查询由 `UcmDirectLinker.lookup()` 发起。Adapter 对 DSA 页调用 `lookup_on_prefix()`，取共同的连续命中边界。直连 ASU 返回最后一个连续命中页的下标，`-1` 表示 miss。共享 DSA 页路径中，各 CP rank 查询同一个 key。Fake ASU 在文件创建后即可报命中，可能早于其他 rank 的 PUT 完成。保存回执由本次前向和本 rank 的 PUT 结果共同决定，用于树侧确认和源页回收。
 
 ## 6. SGLang 接入与 UCM patch
 
@@ -393,7 +393,7 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 
 ## 7. 实施与验收顺序
 
-1. **Adapter**。用测试替身验证普通 PUT 和逐层 PUT 生成相同的 block ID、shard index 和片段描述符，验证准备只发生一次，并覆盖部分提交失败时已提交句柄恰好回收一次。
+1. **Adapter**。验证普通 PUT 和逐层 PUT 生成相同的 block ID 和远端 shard 下标。跨 CP rank 和完整副本路径核对共享 key，检查逐层 GET 将全局远端 shard 读到正确的本地地址。覆盖部分提交失败时已提交句柄恰好回收一次。
 2. **子类与计划**。覆盖两批交错、无计划前向、前向抛错、缺层和重复层、提前 ACK、非写入 rank，以及 `reset()` 和 `close()`。普通节点沿用普通 PUT，逐层节点按批次回执发布 ACK。验证前向退出后绑定已清除，源页 lease 和节点锁在各自的安全点释放。
 3. **SGLang 接入**。分别在 SGLang v0.5.20 和 v0.5.21 上验证 eager、Breakable 实际回放、`tc_piecewise` 实际回放，以及两个 Graph runner 因批次形状转入 eager 的路径。对比普通与 chunked prefill，覆盖普通和 overlap 调度，再验证单机 TP。检查 capture 和 warmup 不产生 PUT 入队。同一 Graph 连续回放不同 `save_index` 的批次，检查各批每个预期层只入队一次，并验证写入 rank 的 ready event 覆盖 Indexer 和 KV 两池写入。验证只有 GET 的回放也通过 getter 在消费缓存前按层等待。注入回放异常，检查 saver 的绑定被清理，以及已提交的任务回收后发布失败回执。验证有 prefill 和 decode 请求的批次只为 prefill 请求规划逐层保存，纯 decode 和无逐层挂点的 prefill Graph 走普通 PUT。普通与逐层写完成后使用现有 GET 比较结果。注入一个 rank 写失败，检查 TP 汇总与树侧 ACK。
 4. **IO 与计算重叠**。让等待线程阻塞在早期层的 `wait()`，确认 offload worker 仍能提交后续层和下一批。用 GPU 时间线对比本层写入与后续层前向区间，沿用现有 prefill TTFT 度量。

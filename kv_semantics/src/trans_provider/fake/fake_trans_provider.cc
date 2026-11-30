@@ -34,12 +34,10 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
-#include <random>
 #include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 #include "logger.h"
@@ -303,75 +301,6 @@ private:
     bool stopping_{false};
 };
 
-class FakeTransProvider::ShardPublication {
-public:
-    explicit ShardPublication(const FakeTransProviderConfig& config)
-    {
-        if (!config.dsaKvSize || !config.dsaIndexerSize) {
-            throw std::invalid_argument("missing fake DSA shard fragment sizes");
-        }
-        const auto align = [](std::size_t bytes) {
-            return (bytes + kAlignmentBytes - 1) / kAlignmentBytes * kAlignmentBytes;
-        };
-        const auto kvStride = align(config.dsaKvSize);
-        const auto indexerStride = align(config.dsaIndexerSize);
-        const auto indexerBase = config.dsaLayers * kvStride;
-        for (std::size_t layer = 0; layer < config.dsaLayers; ++layer) {
-            required_.emplace(layer * kvStride, config.dsaKvSize);
-            required_.emplace(indexerBase + layer * indexerStride, config.dsaIndexerSize);
-        }
-        std::filesystem::create_directories(config.storePath);
-        std::random_device random;
-        for (int attempt = 0; attempt < 16; ++attempt) {
-            directory_ = std::filesystem::path(config.storePath) /
-                         (".dsa-staging-" + std::to_string(random()));
-            if (std::filesystem::create_directory(directory_)) { return; }
-        }
-        throw std::runtime_error("cannot create private fake DSA staging directory");
-    }
-
-    ~ShardPublication()
-    {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory_, ignored);
-    }
-
-    bool Valid(std::uint32_t offset, std::uint32_t length) const
-    {
-        const auto iter = required_.find(offset);
-        return iter != required_.end() && iter->second == length;
-    }
-
-    std::filesystem::path StagingPath(const std::filesystem::path& committed) const
-    {
-        return directory_ / (committed.parent_path().filename().string() + "-" +
-                             committed.filename().string());
-    }
-
-    bool Record(const std::filesystem::path& staging, const std::filesystem::path& committed,
-                std::uint32_t offset)
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            auto& written = pending_[staging.string()];
-            written.insert(offset);
-            if (written.size() != required_.size()) { return true; }
-            pending_.erase(staging.string());
-        }
-        std::error_code error;
-        std::filesystem::rename(staging, committed, error);
-        if (!error) { return true; }
-        KV_ERROR("Failed to publish fake DSA shard {}: {}.", committed.string(), error.message());
-        return false;
-    }
-
-private:
-    std::filesystem::path directory_;
-    std::unordered_map<std::size_t, std::size_t> required_;
-    std::mutex mutex_;
-    std::unordered_map<std::string, std::unordered_set<std::uint32_t>> pending_;
-};
-
 FakeTransProviderConfig MakeFakeTransProviderConfig(const TransportConfig& config)
 {
     FakeTransProviderConfig fakeConfig;
@@ -397,11 +326,6 @@ FakeTransProviderConfig MakeFakeTransProviderConfig(const TransportConfig& confi
     if (workerIter != config.attrs.end()) {
         fakeConfig.workerThreads = static_cast<std::size_t>(std::stoull(workerIter->second));
     }
-    if (auto layers = config.attrs.find("fake_backend.dsa_layers"); layers != config.attrs.end()) {
-        fakeConfig.dsaLayers = std::stoull(layers->second);
-        fakeConfig.dsaKvSize = std::stoull(config.attrs.at("fake_backend.dsa_kv_size"));
-        fakeConfig.dsaIndexerSize = std::stoull(config.attrs.at("fake_backend.dsa_indexer_size"));
-    }
     return fakeConfig;
 }
 
@@ -415,7 +339,6 @@ FakeTransProvider::FakeTransProvider(FakeTransProviderConfig config)
             "execution and Exist requests report all keys as missing");
     }
     if (SetupDeviceRuntime().ok()) { trans_ = device_.MakeTrans(); }
-    if (config_.dsaLayers) { publication_ = std::make_unique<ShardPublication>(config_); }
 }
 
 FakeTransProvider::~FakeTransProvider() = default;
@@ -464,11 +387,6 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
                                    std::uint64_t addr, std::uint32_t length)
 {
     std::unique_lock<std::shared_mutex> keyLock(KeyMutex(key));
-    const auto committed = KeyPath(config_.storePath, nodeId, key);
-    if (publication_) {
-        if (!publication_->Valid(offset, length)) { return false; }
-        if (std::filesystem::exists(committed)) { return true; }
-    }
     if (trans_ == nullptr) {
         KV_ERROR("ASU fake backend trans not initialized nodeId={} key={} addr={} length={}.",
                  nodeId, CacheKeyToHex(key), addr, length);
@@ -486,10 +404,11 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
     }
 
     std::filesystem::create_directories(AsuRoot(config_.storePath, nodeId));
-    const auto path = publication_ ? publication_->StagingPath(committed) : committed;
+    const auto path = KeyPath(config_.storePath, nodeId, key);
     std::fstream output(path, std::ios::binary | std::ios::in | std::ios::out);
     if (!output) {
-        std::ofstream create(path, std::ios::binary);
+        // Another rank can create and write this key before this open.
+        std::ofstream create(path, std::ios::binary | std::ios::app);
         create.close();
         output.open(path, std::ios::binary | std::ios::in | std::ios::out);
     }
@@ -506,8 +425,7 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
     }
     output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     output.close();
-    if (!output.good()) { return false; }
-    return !publication_ || publication_->Record(path, committed, offset);
+    return output.good();
 }
 
 bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint32_t offset,
@@ -520,7 +438,6 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
         return false;
     }
     const auto path = KeyPath(config_.storePath, nodeId, key);
-    if (publication_ && !publication_->Valid(offset, length)) { return false; }
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         KV_ERROR("ASU fake backend failed to open load file nodeId={} key={} path={}.", nodeId,
@@ -533,11 +450,8 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
         input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto readCount = input.gcount();
         if (readCount < static_cast<std::streamsize>(length)) {
-            if (publication_) { return false; }
             std::fill(buffer.begin() + readCount, buffer.end(), 0);
         }
-    } else if (publication_) {
-        return false;
     }
     const auto copyStatus =
         trans_->HostToDevice(buffer.data(), reinterpret_cast<void*>(addr), length);
