@@ -8,16 +8,53 @@ log_dir=${LOG_DIR:-/home/wq/logs/0520}
 python_bin=${PYTHON_BIN:-python}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}
-disaggregation_args=(--disaggregation-mode null)
+
+# Optional overrides. Defaults keep the original single-worker TP8/CP8 launch;
+# sglang_asu_pd_single_node.sh uses them to place a prefill worker on part of
+# the GPUs.
+tp_size=${TP_SIZE:-8}
+attn_cp_size=${ATTN_CP_SIZE:-$tp_size}
+log_file=${LOG_FILE:-}  # "-" disables the tee and writes to stdout only.
+
+disaggregation_mode=${DISAGGREGATION_MODE:-null}
 if [[ ${UCM_DSA_CACHE_LAYER_SPLIT:-0} == 1 ]]; then
+  if [[ $disaggregation_mode != null && $disaggregation_mode != prefill ]]; then
+    printf 'UCM_DSA_CACHE_LAYER_SPLIT=1 needs a prefill worker, got DISAGGREGATION_MODE=%s\n' \
+      "$disaggregation_mode" >&2
+    exit 1
+  fi
   export UCM_DSA_CACHE_LAYER_SPLIT=1
-  disaggregation_args=(
-    --disaggregation-mode prefill
-    --disaggregation-transfer-backend mooncake
-    --enable-dsa-cache-layer-split
-    --disable-prefill-cuda-graph
-  )
+  disaggregation_mode=prefill
 fi
+case $disaggregation_mode in
+  null)
+    disaggregation_args=(--disaggregation-mode null)
+    ;;
+  prefill)
+    disaggregation_args=(
+      --disaggregation-mode prefill
+      --disaggregation-transfer-backend mooncake
+    )
+    if [[ ${UCM_DSA_CACHE_LAYER_SPLIT:-0} == 1 ]]; then
+      disaggregation_args+=(--enable-dsa-cache-layer-split --disable-prefill-cuda-graph)
+    fi
+    [[ -n ${IB_DEVICE:-} ]] && disaggregation_args+=(--disaggregation-ib-device "$IB_DEVICE")
+    [[ -n ${BOOTSTRAP_PORT:-} ]] && disaggregation_args+=(--disaggregation-bootstrap-port "$BOOTSTRAP_PORT")
+    ;;
+  *)
+    printf 'Unsupported DISAGGREGATION_MODE: %s (null or prefill)\n' "$disaggregation_mode" >&2
+    exit 1
+    ;;
+esac
+
+placement_args=()
+[[ -n ${BASE_GPU_ID:-} ]] && placement_args+=(--base-gpu-id "$BASE_GPU_ID")
+[[ -n ${DIST_INIT_ADDR:-} ]] && placement_args+=(--dist-init-addr "$DIST_INIT_ADDR")
+[[ -n ${CONTEXT_LENGTH:-} ]] && placement_args+=(--context-length "$CONTEXT_LENGTH")
+[[ -n ${KV_CACHE_DTYPE:-} ]] && placement_args+=(--kv-cache-dtype "$KV_CACHE_DTYPE")
+# Word-split on purpose: EXTRA_ARGS="--foo 1 --bar".
+# shellcheck disable=SC2206
+extra_args=(${EXTRA_ARGS:-})
 
 if [[ ! -f "$ucm_config_file" || ! -r "$ucm_config_file" ]]; then
   printf 'Cannot read UCM config: %s\n' "$ucm_config_file" >&2
@@ -52,15 +89,15 @@ print(json.dumps({
 }))
 ' "$ucm_config_file")
 
-"$python_bin" -m sglang.launch_server \
+launch_cmd=("$python_bin" -m sglang.launch_server \
   --model-path "$model_path" \
   --host "$host" \
   --port "$port" \
   --tool-call-parser glm47 \
   --reasoning-parser glm45 \
-  --tensor-parallel-size 8 \
+  --tensor-parallel-size "$tp_size" \
   --moe-dense-tp-size 1 \
-  --attn-cp-size 8 \
+  --attn-cp-size "$attn_cp_size" \
   --enable-prefill-cp \
   --cp-strategy interleave \
   --mem-fraction-static 0.85 \
@@ -75,7 +112,13 @@ print(json.dumps({
   --page-size 64 \
   --chunked-prefill-size 16384 \
   "${disaggregation_args[@]}" \
+  ${placement_args[@]+"${placement_args[@]}"} \
   --enable-unified-cache-external-linker \
   --unified-cache-external-linker-backend dynamic \
   --unified-cache-external-linker-config "$linker_config" \
-  2>&1 | tee -i "$log_dir/mix_asu_$(date +%Y%m%d_%H%M%S).log"
+  ${extra_args[@]+"${extra_args[@]}"})
+
+if [[ $log_file == - ]]; then
+  exec "${launch_cmd[@]}"
+fi
+"${launch_cmd[@]}" 2>&1 | tee -i "${log_file:-$log_dir/mix_asu_$(date +%Y%m%d_%H%M%S).log}"
