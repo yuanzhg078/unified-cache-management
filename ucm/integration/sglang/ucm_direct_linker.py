@@ -124,6 +124,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
     created from the UCM configuration.
     """
 
+    _attn_cp_rank = 0
+
     def __init__(
         self,
         server_args: Any,
@@ -193,6 +195,7 @@ class UcmDirectLinker(UnifiedCacheLinker):
         self._tp_size = parallel.tp_size
         self._dp_rank = int(getattr(parallel, "dp_rank", None) or 0)
         self._attn_dp_rank = int(getattr(parallel, "attn_dp_rank", None) or 0)
+        self._attn_cp_rank = params.attn_cp_rank
         tp_group = params.attn_tp_cache_group or params.tp_cache_group
         if torch.distributed.is_available() and torch.distributed.is_initialized():
             self._tp_rank = torch.distributed.get_rank(group=tp_group)
@@ -929,7 +932,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
                                 if not logged_completion and tasks:
                                     logger.info(
                                         "[CacheIO] op=layerwise_get completion=check_then_wait "
-                                        "tp_rank=%d batch=%d layer=%d prefetch=%s",
+                                        "cp_rank=%d tp_rank=%d batch=%d layer=%d prefetch=%s",
+                                        self._attn_cp_rank,
                                         self._tp_rank,
                                         counter_index,
                                         next_complete,
@@ -951,7 +955,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
                             if layer_split and not logged_completion and tasks:
                                 logger.info(
                                     "[CacheIO] op=layerwise_get completion=direct_wait "
-                                    "tp_rank=%d batch=%d layer=%d prefetch=%s",
+                                    "cp_rank=%d tp_rank=%d batch=%d layer=%d prefetch=%s",
+                                    self._attn_cp_rank,
                                     self._tp_rank,
                                     counter_index,
                                     active_layer,
@@ -1130,7 +1135,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
                     if not logged_completion and pending.tasks:
                         logger.info(
                             "[CacheIO] op=ordinary_put completion=direct_wait "
-                            "tp_rank=%d node_sequence=%d",
+                            "cp_rank=%d tp_rank=%d node_sequence=%d",
+                            self._attn_cp_rank,
                             self._tp_rank,
                             pending.sequence,
                         )
@@ -1202,7 +1208,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
                         if not logged_completion and pending.tasks:
                             logger.info(
                                 "[CacheIO] op=ordinary_put completion=check_then_wait "
-                                "tp_rank=%d node_sequence=%d",
+                                "cp_rank=%d tp_rank=%d node_sequence=%d",
+                                self._attn_cp_rank,
                                 self._tp_rank,
                                 pending.sequence,
                             )
@@ -1527,7 +1534,8 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                 if not logged_store_wait:
                     logger.info(
                         "[CacheIO] op=layerwise_put completion=direct_wait "
-                        "tp_rank=%d batch=%d layer=%d",
+                        "cp_rank=%d tp_rank=%d batch=%d layer=%d",
+                        self._attn_cp_rank,
                         self._tp_rank,
                         work.save_index,
                         work.layer_id,

@@ -4,7 +4,7 @@ set -euo pipefail
 host=${SGLANG_HOST_IP:-141.111.65.132}
 port=${PORT:-30002}
 model_path=${MODEL_PATH:-/home/models/GLM-5-FP8}
-log_dir=${LOG_DIR:-/home/wq/logs/0520}
+log_dir=${LOG_DIR:-/home/z00591349/logs}
 python_bin=${PYTHON_BIN:-python}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}

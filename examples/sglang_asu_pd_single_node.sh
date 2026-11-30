@@ -31,7 +31,7 @@ action=${1:-start}
 host=${SGLANG_HOST_IP:-141.111.65.132}
 model_path=${MODEL_PATH:-/home/models/GLM-5.2-W4AFP8}
 python_bin=${PYTHON_BIN:-python}
-log_dir=${LOG_DIR:-/home/wq/logs/pd_single}
+log_dir=${LOG_DIR:-/home/z00591349/pd_logs}
 state_dir=${STATE_DIR:-$log_dir/current}
 ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}
 
