@@ -68,14 +68,9 @@ def load_source(relative_path, definitions=None, **dependencies):
     return _load_source(relative_path, definitions=definitions, **defaults)
 
 
-store_errors = load_source("ucm/store/pipeline/errors.py")
-adapter_module = load_source(
-    "ucm/integration/sglang/ucm_direct_store_adapter.py",
-    StoreTimeoutError=store_errors.StoreTimeoutError,
-)
+adapter_module = load_source("ucm/integration/sglang/ucm_direct_store_adapter.py")
 linker_module = load_source(
     "ucm/integration/sglang/ucm_direct_linker.py",
-    StoreTimeoutError=store_errors.StoreTimeoutError,
     **{
         name: getattr(adapter_module, name)
         for name in ("UcmDirectStoreAdapter", "UcmLayerTransfer", "UcmPoolMetadata")

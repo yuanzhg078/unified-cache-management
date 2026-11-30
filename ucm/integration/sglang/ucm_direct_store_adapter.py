@@ -16,7 +16,6 @@ import numpy as np
 import yaml
 
 from ucm.store.factory_v1 import UcmConnectorFactoryV1
-from ucm.store.pipeline.errors import StoreTimeoutError
 from ucm.store.ucmstore_v1 import Task, UcmKVStoreBaseV1
 
 logger = logging.getLogger(__name__)
@@ -160,7 +159,6 @@ class UcmDirectStoreAdapter:
                     "complete-shard publication."
                 )
             self._store_config["asu_dsa_layer_split"] = True
-            self._store_config.setdefault("asu_wait_timeout_ms", 10_000)
         # Forward GPU events only for the stock Cache|Posix pipeline. Custom
         # Stores and other pipelines use the CPU-wait fallback.
         self.supports_transfer_prerequisite = (
@@ -932,8 +930,6 @@ class UcmDirectStoreAdapter:
                 # be reused by the caller.
                 try:
                     self.wait(tasks)
-                except StoreTimeoutError:
-                    raise
                 except Exception:
                     logger.exception(
                         "UCM partially submitted transfer failed while draining"
@@ -983,7 +979,7 @@ class UcmDirectStoreAdapter:
             try:
                 item.store.wait(item.task)
             except Exception as error:
-                if first_error is None or isinstance(error, StoreTimeoutError):
+                if first_error is None:
                     first_error = error
         if first_error is not None:
             raise first_error

@@ -14,7 +14,7 @@ mix 脚本可以这样启动拆层 prefill worker：
 UCM_DSA_CACHE_LAYER_SPLIT=1 bash examples/sglang_asu_mix.sh
 ```
 
-脚本在拆层模式下使用 `--disaggregation-mode prefill`、`--disaggregation-transfer-backend mooncake`、`--enable-dsa-cache-layer-split` 和 `--disable-prefill-cuda-graph`。可通过 `PYTHON_BIN` 指定安装了拆层 SGLang 的 Python。端到端生成还需要独立的 PD decode worker 和 router。首版使用示例 YAML 中的单节点 fake ASU，运行前需重新构建 UCM 原生库。拆层的 ASU Wait 超时默认是 10 秒，可以在 YAML 中用 `asu_wait_timeout_ms` 覆盖。
+脚本在拆层模式下使用 `--disaggregation-mode prefill`、`--disaggregation-transfer-backend mooncake`、`--enable-dsa-cache-layer-split` 和 `--disable-prefill-cuda-graph`。可通过 `PYTHON_BIN` 指定安装了拆层 SGLang 的 Python。端到端生成还需要独立的 PD decode worker 和 router。首版使用示例 YAML 中的单节点 fake ASU，运行前需重新构建 UCM 原生库。
 
 混部模式可验证完整副本下的 UCM PUT、EXISTS 和 GET。真实拆层需要验证 HBM 层归属、owner 读取和 CP 广播。参考 SGLang 分支会在 `null` 或 `decode` 模式下拒绝开启拆层。Prefill 与 decode 可以部署在同一台机器的独立 worker 上。Mooncake 处理两类 worker 之间的 KV 传输，ASU 仍用于外部前缀缓存。 [SGLang 拆层参数校验](../../1_sglang/sglang_zy/sglang/python/sglang/srt/arg_groups/model_hook.py#L267)
 
@@ -336,11 +336,7 @@ sequenceDiagram
 
 图中展示进程内清理路径。使用终止 worker 组的路径时，由进程退出及重启完成状态回收。目标 SGLang 构建的故障通道需要接通后做故障注入验证。
 
-### 4.4 IO 超时与显存保护
-
-每个已提交的 TaskId 由负责该任务的线程直接调用一次 `Wait()`。当前 KvClient 的 `Wait()` 在超时时也消耗 TaskId，此时底层 IO 仍可能在运行。收到超时后，停止向受影响的客户端提交新任务，报告本批失败，GET 同时触发第 4.3 节的 CP 故障处理。保留 GET 目标 slots、PUT 源页 pin 和相关 MR，直到客户端及传输层排空并确认显存访问结束。若当前 provider 无法提供进程内的安全排空保证，走 worker 组退出路径。reset 和 close 同样在 IO 收尾后释放资源。
-
-[KvClient Wait 接口](kv_semantics/include/kv_client.h#L59) · [TaskId 消费](kv_semantics/src/client/task/task_manager.cc#L110) · [Wait 超时实现](kv_semantics/src/client/task/task_manager.cc#L370)
+ASU `Wait()` 返回的错误统一计为失败，包括超时。GET 按本节的加载失败路径处理，普通 PUT 和逐层 PUT 各自按保存失败收尾。 [KvClient Wait 接口](kv_semantics/include/kv_client.h#L59)
 
 ## 5. 实现与验收
 
@@ -349,7 +345,7 @@ sequenceDiagram
 | 1 | SGLang 设备池组装、UCM 本地层 bundle 和 Adapter 布局身份 | CP=2 时 CP0 和 CP1 各注册 39 层的 KV 与 Indexer，只有各自的持有层产生描述符。CP1 模型层 39 对应 shard 0。覆盖不能整除的层数和空分片 |
 | 2 | AsuStore 本地分片 key、offset 和可见性 | 拦截提交条目，验证两个 rank 生成不同 key，两个 key 的本地 shard 都从 0 起。延迟一层、只写 KV、单片失败、重试、淘汰与跨进程查询都符合发布契约 |
 | 3 | 普通 PUT、lookup 和逐层 GET | 用只提供提交和 Wait 的 Store mock 验证普通 PUT 直接等结果、GET 先提交全部本地层再逐层等待。至少一个 rank 缺分片时返回 miss。写齐后换一组 slots 读回并逐层比对 KV 与 Indexer。延迟 owner GET 覆盖普通访问、KV 提前广播和临时副本切换 |
-| 4 | 逐层 PUT、异常与生命周期 | 延迟某个本地 Wait，后续层仍能提交。注入广播对侧已进入时的 GET 失败和超时，验证先发出 CP 退出信号，排空后才释放资源。覆盖 reset/close、异步任务收尾和 CP=1 回归 |
+| 4 | 逐层 PUT、异常与生命周期 | 延迟某个本地 Wait，后续层仍能提交。注入广播对侧已进入时的 GET 失败，验证先发出 CP 退出信号，排空后才释放资源。覆盖 reset/close、异步任务收尾和 CP=1 回归 |
 
 同一份用例先在 fake 环境验证描述符和数据，再在目标 ASU provider 与 Mooncake PD prefill 环境验证可见性、对齐和前向。现阶段依据当前本地源码核对，目标 provider 的发布契约及多卡故障退出仍待实测。
 

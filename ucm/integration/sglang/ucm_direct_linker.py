@@ -39,7 +39,6 @@ from ucm.integration.sglang.ucm_direct_store_adapter import (
     UcmPoolMetadata,
 )
 from ucm.logger import init_logger
-from ucm.store.pipeline.errors import StoreTimeoutError
 
 logger = init_logger(__name__)
 device_module = get_device_module()
@@ -1138,15 +1137,12 @@ class UcmDirectLinker(UnifiedCacheLinker):
                         logged_completion = True
                     self.adapter.wait(pending.tasks)
                     pending.result = True
-            except BaseException as error:
+            except BaseException:
                 logger.exception(
                     "UCM offload failed tp_rank=%d node=%d",
                     self._tp_rank,
                     pending.sequence,
                 )
-                if layer_split and isinstance(error, StoreTimeoutError):
-                    self._report_layer_split_failure(error)
-                    raise
                 pending.result = False
             else:
                 # Keep address arrays and events alive until the tasks are reaped.
@@ -1538,17 +1534,12 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                     )
                     logged_store_wait = True
                 self.adapter.wait(tasks)
-            except Exception as error:
+            except Exception:
                 logger.exception(
                     "UCM layerwise PUT wait failed batch=%d layer=%d",
                     work.save_index,
                     work.layer_id,
                 )
-                if getattr(self, "_owned_layers", None) is not None and isinstance(
-                    error, StoreTimeoutError
-                ):
-                    self._report_layer_split_failure(error)
-                    return
                 success = False
             self._finish_save_layer(work.save_index, success)
             self.put_wait_queue.task_done()
