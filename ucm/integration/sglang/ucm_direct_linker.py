@@ -354,11 +354,13 @@ class UcmDirectLinker(UnifiedCacheLinker):
             layers is not None
             or self._bundles[0].layers == tuple(range(self.num_layers))
         ):
+            bundle = self._bundles[0]
             identity["dsa_shared_layout"] = (
                 self.num_layers,
-                self.page_size,
-                self._bundles[0].tensor_size_list,
-                str(self._kv_cache.dtype),
+                bundle.tensor_size_list,
+                _pool_group_name(
+                    tuple(map(str, self.pools)), bundle.shard_size, self.num_layers
+                ),
             )
         return UcmDirectStoreAdapter.from_config(extra_config or {}, identity)
 

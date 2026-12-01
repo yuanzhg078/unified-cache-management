@@ -331,13 +331,11 @@ def test_layer_dump_preserves_store_shards_and_partial_handles():
     np.testing.assert_array_equal(native_rows, layer_rows)
 
 
-def test_scheduler_sets_index_after_resolve_and_clears_on_exception():
+def test_scheduler_sets_index_after_resolve_and_clears_on_exception(monkeypatch):
     saver = SimpleNamespace(consumer_index=-1)
     original_resolve = Mock()
 
     class Worker:
-        _ucm_layerwise_saver = saver
-
         def forward_batch_generation(self, batch):
             assert patch_module._active_saver.get() is saver
             assert saver.consumer_index == batch.save_index == 7
@@ -356,7 +354,23 @@ def test_scheduler_sets_index_after_resolve_and_clears_on_exception():
     scheduler = SimpleNamespace(
         Scheduler=Scheduler, resolve_forward_inputs=original_resolve
     )
-    patch_module._patch_scheduler(scheduler, Worker)
+
+    class GraphRunner:
+        def capture(self):
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.managers",
+        SimpleNamespace(
+            scheduler=scheduler, tp_worker=SimpleNamespace(TpModelWorker=Worker)
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.model_executor.runner.prefill_cuda_graph_runner",
+        SimpleNamespace(PrefillCudaGraphRunner=GraphRunner),
+    )
     batch = SimpleNamespace(
         prefill_input_ids_cpu=object(),
         reqs=[SimpleNamespace(multimodal_inputs=object())],
@@ -364,7 +378,9 @@ def test_scheduler_sets_index_after_resolve_and_clears_on_exception():
         forward_mode=SimpleNamespace(name="MIXED"),
         spec_algorithm=SimpleNamespace(is_none=lambda: False),
     )
-    linker = SimpleNamespace(finish_forward=Mock())
+    linker = SimpleNamespace(
+        finish_forward=Mock(), saver=saver, _tp_rank=0, _save_owner=True
+    )
 
     def prepare(batch):
         original_resolve.assert_called_once_with(batch, None)
@@ -373,9 +389,19 @@ def test_scheduler_sets_index_after_resolve_and_clears_on_exception():
 
     owner = Scheduler()
     owner.worker = Worker()
-    owner.tree_cache = SimpleNamespace(
-        _ucm_layerwise_put=SimpleNamespace(linker=linker, prepare=prepare)
+    owner.worker.model_runner = SimpleNamespace(
+        token_to_kv_pool=SimpleNamespace(set_mla_kv_buffer=Mock())
     )
+    owner.tree_cache = SimpleNamespace(
+        protected_size=lambda: 0,
+        token_to_kv_pool_allocator=SimpleNamespace(_release_page_ids=Mock()),
+    )
+    patch_module.bind(owner.tree_cache, owner.worker, linker)
+    owner.tree_cache._ucm_layerwise_put.prepare = prepare
+    run_batch = Scheduler.run_batch
+    patch_module._install_hooks()
+    assert Scheduler.run_batch is run_batch
+
     with pytest.raises(RuntimeError, match="forward failed"):
         owner.run_batch(batch)
     assert batch.save_index == saver.consumer_index == -1
@@ -385,36 +411,7 @@ def test_scheduler_sets_index_after_resolve_and_clears_on_exception():
     linker.finish_forward.assert_called_once_with(7, False)
 
 
-@pytest.fixture
-def graph_backends(monkeypatch):
-    class BreakableBackend:
-        pass
-
-    class TcPiecewiseBackend:
-        pass
-
-    deps = {
-        "model_executor.runner_backend.breakable_cuda_graph_backend": {
-            "BreakableCudaGraphBackend": BreakableBackend
-        },
-        "model_executor.runner_backend.tc_piecewise_cuda_graph_backend": {
-            "TcPiecewiseCudaGraphBackend": TcPiecewiseBackend
-        },
-        "mem_cache.hicache_storage": {
-            "PoolName": SimpleNamespace(KV="kv", INDEXER="indexer")
-        },
-    }
-    for module, exports in deps.items():
-        monkeypatch.setitem(
-            sys.modules, f"sglang.srt.{module}", SimpleNamespace(**exports)
-        )
-    monkeypatch.setattr(patch_module, "_selected", lambda _: True)
-    monkeypatch.setattr(patch_module, "_layerwise_save_skip_reason", lambda _: None)
-    return {"breakable": BreakableBackend, "tc_piecewise": TcPiecewiseBackend}
-
-
-@pytest.mark.parametrize("backend_name", ["breakable", "tc_piecewise"])
-def test_prefill_graph_uses_setter_on_replay(monkeypatch, graph_backends, backend_name):
+def test_prefill_graph_uses_setter_on_replay(monkeypatch):
     actions = []
     layer = SimpleNamespace(layer_id=7)
     pool = SimpleNamespace(
@@ -434,8 +431,6 @@ def test_prefill_graph_uses_setter_on_replay(monkeypatch, graph_backends, backen
     )
 
     class Runner:
-        backend = graph_backends[backend_name]()
-
         def capture(self):
             self.run_layer()
 
@@ -457,21 +452,14 @@ def test_prefill_graph_uses_setter_on_replay(monkeypatch, graph_backends, backen
     )
 
     runner = Runner()
-    runner.model_runner = SimpleNamespace(
-        server_args=None,
-        token_to_kv_pool=pool,
-        attn_backend=attn_backend,
-        prefill_cuda_graph_runner=runner,
-    )
-    worker = SimpleNamespace(model_runner=runner.model_runner)
+    worker = SimpleNamespace(model_runner=SimpleNamespace(token_to_kv_pool=pool))
     cache = SimpleNamespace(
         protected_size=lambda: 0,
         token_to_kv_pool_allocator=SimpleNamespace(_release_page_ids=Mock()),
     )
-    linker = SimpleNamespace(
-        pools={"kv", "indexer"}, saver=saver, _tp_rank=0, _save_owner=True
-    )
+    linker = SimpleNamespace(saver=saver, _tp_rank=0, _save_owner=True)
     original_execute = Runner.execute
+    monkeypatch.setattr(patch_module, "_install_hooks", lambda: None)
     patch_module._patch_graph(Runner)
     assert Runner.execute is original_execute
     runner.capture()
@@ -488,12 +476,11 @@ def test_prefill_graph_uses_setter_on_replay(monkeypatch, graph_backends, backen
         assert patch_module._active_saver.get() is saver
         actions.clear()
 
-        if backend_name == "tc_piecewise":
-            is_compiling.return_value = True
-            runner.execute()
-            assert actions == [("indexer", 7), ("kv", 7)]
-            is_compiling.return_value = False
-            actions.clear()
+        is_compiling.return_value = True
+        runner.execute()
+        assert actions == [("indexer", 7), ("kv", 7)]
+        is_compiling.return_value = False
+        actions.clear()
 
         with pytest.raises(RuntimeError, match="replay failed"):
             runner.execute(fail=True)
@@ -510,71 +497,8 @@ def test_prefill_graph_uses_setter_on_replay(monkeypatch, graph_backends, backen
     assert actions == [("indexer", 7), ("kv", 7)]
 
 
-def test_mix_interleave_cp_prefill_accepts_both_dsa_setter_paths(monkeypatch):
-    class PagedAllocator:
-        pass
-
-    class DSAPool:
-        pass
-
-    class DecoderLayer:
-        self_attn = SimpleNamespace(use_dsa=True, skip_topk=True)
-
-    parallel = SimpleNamespace(
-        pp_size=1, attn_cp_size=8, enable_prefill_cp=True, cp_strategy="interleave"
-    )
-    kernel = SimpleNamespace(dsa_prefill_backend="flashmla_kv")
-    deps = {
-        "mem_cache.allocator.paged": {"PagedTokenToKVPoolAllocator": PagedAllocator},
-        "mem_cache.memory_pool": {"DSATokenToKVPool": DSAPool},
-        "runtime_context": {
-            "get_parallel": lambda: parallel,
-            "get_exec": lambda: SimpleNamespace(kernel=kernel),
-        },
-        "configs.model_config": {"get_dsa_index_kpool": lambda _: 2},
-        "models.deepseek_v2": {"DeepseekV2DecoderLayer": DecoderLayer},
-    }
-    for module, exports in deps.items():
-        monkeypatch.setitem(
-            sys.modules, f"sglang.srt.{module}", SimpleNamespace(**exports)
-        )
-    monkeypatch.setattr(
-        patch_module.torch,
-        "device",
-        lambda _: SimpleNamespace(type="cuda"),
-        raising=False,
-    )
-    runner = SimpleNamespace(
-        device="cuda",
-        is_draft_worker=False,
-        mtp_draft_device_pools=(),
-        server_args=SimpleNamespace(nnodes=1),
-        token_to_kv_pool_allocator=PagedAllocator(),
-        token_to_kv_pool=DSAPool(),
-        model=SimpleNamespace(modules=lambda: [DecoderLayer()]),
-        model_config=SimpleNamespace(hf_config=object()),
-    )
-    assert patch_module._layerwise_save_skip_reason(runner) is None
-    kernel.dsa_prefill_backend = "trtllm"
-    assert patch_module._layerwise_save_skip_reason(runner) is None
-    parallel.pp_size = 2
-    assert "PP=1" in patch_module._layerwise_save_skip_reason(runner)
-    parallel.pp_size = 1
-    runner.mtp_draft_device_pools = (object(),)
-    assert "draft KV" in patch_module._layerwise_save_skip_reason(runner)
-    runner.mtp_draft_device_pools = ()
-    parallel.cp_strategy = "zigzag"
-    assert "zigzag" in patch_module._layerwise_save_skip_reason(runner)
-
-
 def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog):
-    hicache_storage = SimpleNamespace(PoolName=SimpleNamespace(KV="kv", INDEXER="indexer"))
-    monkeypatch.setitem(
-        sys.modules, "sglang.srt.mem_cache.hicache_storage", hicache_storage
-    )
-    monkeypatch.setattr(patch_module, "_layerwise_save_skip_reason", lambda _: None)
     linker = SimpleNamespace(
-        pools={"kv": None, "indexer": None},
         saver=Mock(),
         _tp_rank=0,
         _save_owner=True,
@@ -584,19 +508,20 @@ def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog):
         token_to_kv_pool_allocator=SimpleNamespace(_release_page_ids=Mock()),
     )
     pool = SimpleNamespace(set_mla_kv_buffer=Mock())
-    runner = SimpleNamespace(token_to_kv_pool=pool, eager_runner=object())
+    runner = SimpleNamespace(token_to_kv_pool=pool)
     worker = SimpleNamespace(model_runner=runner)
 
-    runner.prefill_cuda_graph_runner = SimpleNamespace(backend=object())
-    patch_module.bind(cache, worker, linker)
-    assert "prefill graph backend object has no UCM layerwise save hook" in caplog.text
-    assert not hasattr(worker, "_ucm_layerwise_saver")
-
-    runner.prefill_cuda_graph_runner = runner.eager_runner
+    monkeypatch.setattr(patch_module, "_install_hooks", lambda: None)
+    monkeypatch.setattr(
+        patch_module.torch,
+        "compiler",
+        SimpleNamespace(is_compiling=lambda: False),
+        raising=False,
+    )
     with caplog.at_level("INFO", logger=patch_module.logger.name):
         patch_module.bind(cache, worker, linker)
     assert worker._ucm_layerwise_saver is linker.saver
-    assert "writer=True prefill_graph=False" in caplog.text
+    assert "writer=True" in caplog.text
 
     token = patch_module._active_saver.set(linker.saver)
     try:

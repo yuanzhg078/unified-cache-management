@@ -171,7 +171,7 @@ class UcmDirectStoreAdapter:
         self._shared_dsa_layout = (
             self._identity.get("dsa_shared_layout") if shared_fake_asu else None
         )
-        self._logged_shared_dsa_keys = False
+        self._logged_shared_dsa_key_ops: set[str] = set()
         self._block_identity_prefix = self._identity_suffix()
         # Forward GPU events only for the stock Cache|Posix pipeline. Custom
         # Stores and other pipelines use the CPU-wait fallback.
@@ -358,12 +358,6 @@ class UcmDirectStoreAdapter:
             f"{model_slug}-{model_fingerprint}",
             f"pp{int(self._identity.get('pp_rank', 0))}",
         ]
-        if self._shared_dsa_layout is not None:
-            layout = json.dumps(self._shared_dsa_layout, separators=(",", ":"))
-            layout_digest = hashlib.sha256(layout.encode("ascii")).hexdigest()[:16]
-            parts.append(f"dsa-page-v1-{layout_digest}")
-            return "_".join(parts)
-        parts.append(f"cp{int(self._identity.get('attn_cp_rank', 0))}")
         if not self._identity.get("rank_replicated", False):
             parts.append(f"tp{int(self._identity.get('tp_rank', 0))}")
         return "_".join(parts)
@@ -486,7 +480,7 @@ class UcmDirectStoreAdapter:
                     f"block_size={payload_size}."
                 )
             if self._shared_dsa_layout is not None:
-                layer_count, _, shared_sizes, _ = self._shared_dsa_layout
+                layer_count, shared_sizes, _ = self._shared_dsa_layout
                 if (
                     tuple(tensor_size_list) != shared_sizes
                     or payload_size > layer_count * shard_size
@@ -590,9 +584,11 @@ class UcmDirectStoreAdapter:
         self, transfer: UcmLayerTransfer, page_keys: Iterable[str] | None = None
     ) -> list[bytes]:
         keys = transfer.page_keys if page_keys is None else page_keys
-        prefix = f"{self._block_identity_prefix}|"
-        if self._shared_dsa_layout is None:
-            prefix += f"{transfer.store_group}|"
+        store_group = transfer.store_group
+        if self._shared_dsa_layout is not None and self._identity.get("dsa_layer_split"):
+            # Match the group name of the full-replica DSA pool in the key.
+            _, _, store_group = self._shared_dsa_layout
+        prefix = f"{self._block_identity_prefix}|{store_group}|"
         return [hashlib.md5(f"{prefix}{key}".encode()).digest() for key in keys]
 
     @staticmethod
@@ -796,19 +792,6 @@ class UcmDirectStoreAdapter:
                     layer_count = self._shared_dsa_layout[0]
                     if any(not 0 <= layer < layer_count for layer in shard_indexes):
                         raise ValueError("DSA layer is outside the shared ASU page.")
-                    if block_ids and not self._logged_shared_dsa_keys:
-                        with self._store_lock:
-                            if not self._logged_shared_dsa_keys:
-                                self._logged_shared_dsa_keys = True
-                                for page_key, block_id in zip(
-                                    transfer.page_keys[:3], block_ids[:3]
-                                ):
-                                    logger.info(
-                                        "[CacheKey] shared_dsa cp_rank=%d page_key=%s block_id=%s",
-                                        self._identity.get("attn_cp_rank", 0),
-                                        page_key,
-                                        block_id.hex(),
-                                    )
                 prepared.append(
                     _PreparedStoreTransfer(
                         transfer=transfer,
@@ -848,6 +831,26 @@ class UcmDirectStoreAdapter:
         # Layerwise GET and PUT share the layout, IDs and lazy address builder.
         return self.prepare_load(transfers)
 
+    def _log_shared_dsa_keys(self, item: _PreparedStoreTransfer, operation: str) -> None:
+        if (
+            self._shared_dsa_layout is None
+            or operation in self._logged_shared_dsa_key_ops
+            or not item.block_ids
+        ):
+            return
+        with self._store_lock:
+            if operation in self._logged_shared_dsa_key_ops:
+                return
+            self._logged_shared_dsa_key_ops.add(operation)
+        for page_key, block_id in zip(item.transfer.page_keys[:3], item.block_ids[:3]):
+            logger.info(
+                "[CacheKey] shared_dsa op=%s cp_rank=%d page_key=%s block_id=%s",
+                operation,
+                self._identity.get("attn_cp_rank", 0),
+                page_key,
+                block_id.hex(),
+            )
+
     def submit_prepared_offload_layer(
         self,
         prepared: dict[int, list[_PreparedStoreTransfer]],
@@ -882,6 +885,7 @@ class UcmDirectStoreAdapter:
                             **options,
                         )
                     tasks.append(_StoreTask(item.store, task, addresses))
+                self._log_shared_dsa_keys(item, "put")
             except Exception as error:  # noqa: BLE001
                 # The waiter owns any handles already submitted for this layer.
                 return tasks, error
@@ -919,6 +923,7 @@ class UcmDirectStoreAdapter:
                 else item.store.dump_data(block_ids, indexes, addresses)
             )
         tasks.append(_StoreTask(item.store, task, addresses))
+        self._log_shared_dsa_keys(item, "put")
 
     def _submit_prepared(
         self,
@@ -970,6 +975,8 @@ class UcmDirectStoreAdapter:
                     )
                     task = operation(*args, **transfer_options)
                     tasks.append(_StoreTask(item.store, task, addresses))
+                if shard_indices:
+                    self._log_shared_dsa_keys(item, "get")
             except Exception as error:
                 if on_submit_error is not None:
                     on_submit_error(error)

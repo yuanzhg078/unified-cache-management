@@ -39,7 +39,4 @@ def apply(*, dsa_layer_split_only: bool = False) -> None:
         registry_patch.apply(dsa_layer_split_only=True)
     else:
         registry_patch.apply()
-    from . import layerwise_put_patch
-
-    layerwise_put_patch.apply()
     logger.info("Applied UCM SGLang linker patch for %s.", version)

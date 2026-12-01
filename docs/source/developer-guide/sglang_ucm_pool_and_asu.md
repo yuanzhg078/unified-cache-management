@@ -32,7 +32,7 @@ flowchart TD
 
 两条池记录仍各自提供显存地址。`_page_transfers()` 检查组内页 key 和命中策略一致，然后按 `[Indexer, KV]` 填地址列。Adapter 给 Store 传入 `tensor_layout="sglang_l1"`、`tensor_size_list=[8448, 73728]`、`shard_size=82176` 和 `block_size=6409728`。 [地址列构建](../../../ucm/integration/sglang/ucm_direct_linker.py#L506) · [Store 配置](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L469)
 
-`page_key` 标识逻辑页。Adapter 在普通路径把缓存身份、`store_group` 和 `page_key` 一起哈希成 `block_id`。共享 DSA 页改用全层布局身份和逻辑页 key 生成 `block_id`。AsuStore 直接哈希 `block_id` 得到远端 key，并按 `sglang_l1` 布局计算字节偏移。ASU 的 namespace 从 `kv_ns_ids` 配置取得。 [Block ID 生成](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L588) · [ASU key](../../../ucm/store/asu/cc/asu_store.cc#L90) · [共享 DSA 页设计](../../../sglang_ucm_dsa_cache_layer_split_design.md)
+`page_key` 标识逻辑页。Adapter 把模型与 rank 前缀、组名和 `page_key` 一起哈希成 `block_id`。前缀包含 PP rank，非 TP 副本池再加入 TP rank。DSA 拆层时，key 中的组名取模型总层数，例如 `kv_82176x78`。AsuStore 直接哈希 `block_id` 得到远端 key，并按 `sglang_l1` 布局计算字节偏移。ASU 的 namespace 从 `kv_ns_ids` 配置取得。 [Block ID 生成](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L583) · [ASU key](../../../ucm/store/asu/cc/asu_store.cc#L90) · [共享 DSA 页设计](../../../sglang_ucm_dsa_cache_layer_split_design.md)
 
 ## ASU 把地址列映射到远端 offset
 

@@ -24,65 +24,6 @@ class _ForwardSave:
     completed: bool = False
 
 
-def _selected(server_args):
-    config = vars(server_args).get("_ucm_linker_config", {})
-    if (
-        config.get("linker_module_path") != "ucm.integration.sglang.ucm_direct_linker"
-        or config.get("linker") != "UcmLayerWiseLinker"
-    ):
-        return False
-    from sglang.srt.runtime_context import get_memory
-
-    memory = get_memory()
-    return (
-        memory.enable_unified_cache_external_linker
-        and memory.unified_cache_external_linker_backend == "dynamic"
-        and not memory.enable_hierarchical_cache
-    )
-
-
-def _layerwise_save_skip_reason(model_runner) -> str | None:
-    from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
-    from sglang.srt.mem_cache.memory_pool import DSATokenToKVPool
-    from sglang.srt.runtime_context import get_exec, get_parallel
-
-    parallel = get_parallel()
-    # Interleave gathers full Indexer and MLA KV on each CP rank before the
-    # cache writes, including the TRT-LLM FP8 path's deferred KV gather.
-    interleave_cp = (
-        parallel.attn_cp_size > 1
-        and parallel.enable_prefill_cp
-        and parallel.cp_strategy == "interleave"
-    )
-    if torch.device(model_runner.device).type != "cuda":
-        return f"requires CUDA, got device {model_runner.device}"
-    # The target setter runs before packed draft fragments are written.
-    if model_runner.is_draft_worker or model_runner.mtp_draft_device_pools:
-        return "draft KV fragments are written separately"
-    if model_runner.server_args.nnodes != 1 or parallel.pp_size != 1:
-        return "requires one node and PP=1"
-    if parallel.attn_cp_size != 1 and not interleave_cp:
-        return f"prefill CP requires interleave, got {parallel.cp_strategy}"
-    allocator = type(model_runner.token_to_kv_pool_allocator)
-    if allocator is not PagedTokenToKVPoolAllocator:
-        return f"unsupported allocator {allocator.__name__}"
-    pool = type(model_runner.token_to_kv_pool)
-    if not isinstance(model_runner.token_to_kv_pool, DSATokenToKVPool):
-        return f"requires a DSA KV pool, got {pool.__name__}"
-    if not interleave_cp and get_exec().kernel.dsa_prefill_backend == "trtllm":
-        return "TRT-LLM DSA prefill without interleave CP uses a different KV write path"
-    from sglang.srt.models.deepseek_v2 import DeepseekV2DecoderLayer
-
-    layers = [
-        layer
-        for layer in model_runner.model.modules()
-        if isinstance(layer, DeepseekV2DecoderLayer)
-    ]
-    if not layers or not all(layer.self_attn.use_dsa for layer in layers):
-        return "requires DeepSeekV2 DSA decoder layers"
-    return None
-
-
 class _CachePut:
     def __init__(self, cache, linker):
         self.cache = cache
@@ -163,25 +104,11 @@ class _CachePut:
 
 def bind(cache, worker, linker):
     """Attach the request-time hooks after the registry constructs the linker."""
-    from sglang.srt.mem_cache.hicache_storage import PoolName
-
-    runner = worker.model_runner
-    graph = runner.prefill_cuda_graph_runner
-    # A disabled prefill graph can be represented by the eager runner itself.
-    has_graph = graph is not None and graph is not getattr(runner, "eager_runner", None)
-    reason = _layerwise_save_skip_reason(runner)
-    if (
-        reason is None
-        and getattr(linker, "_owned_layers", None) != ()
-        and set(linker.pools) != {PoolName.KV, PoolName.INDEXER}
-    ):
-        reason = f"requires KV and Indexer pools, got {list(linker.pools)}"
-    if reason is None and has_graph and not getattr(graph, "_ucm_layerwise_put", False):
-        backend = type(getattr(graph, "backend", graph)).__name__
-        reason = f"prefill graph backend {backend} has no UCM layerwise save hook"
-    if reason is not None:
-        logger.warning("UCM layerwise saver not enabled: %s", reason)
-        return
+    pool = worker.model_runner.token_to_kv_pool
+    set_kv = pool.set_mla_kv_buffer
+    allocator = cache.token_to_kv_pool_allocator
+    release = allocator._release_page_ids
+    _install_hooks()
 
     cache._ucm_layerwise_put = _CachePut(cache, linker)
     cache.check_hicache_events = cache._ucm_layerwise_put.check_events
@@ -189,14 +116,11 @@ def bind(cache, worker, linker):
     # The tree no longer counts pages it has returned to the allocator.
     cache.protected_size = lambda: protected_size() + linker.deferred_source_tokens()
     worker._ucm_layerwise_saver = linker.saver
-    pool = runner.token_to_kv_pool
-    set_kv = pool.set_mla_kv_buffer
-    uses_tc_piecewise = has_graph and graph._ucm_tc_piecewise
 
     @wraps(set_kv)
     def set_mla_kv_buffer(layer, *args, **kwargs):
         result = set_kv(layer, *args, **kwargs)
-        if uses_tc_piecewise and torch.compiler.is_compiling():
+        if torch.compiler.is_compiling():
             return result
         saver = _active_saver.get()
         if saver is not None:
@@ -204,9 +128,6 @@ def bind(cache, worker, linker):
         return result
 
     pool.set_mla_kv_buffer = set_mla_kv_buffer
-
-    allocator = cache.token_to_kv_pool_allocator
-    release = allocator._release_page_ids
 
     def release_page_ids(*page_ids):
         if not linker.has_saved_pages():
@@ -223,10 +144,9 @@ def bind(cache, worker, linker):
         torch.tensor(ids, dtype=torch.int64, device=allocator.device)
     )
     logger.info(
-        "UCM layerwise saver enabled: tp_rank=%d writer=%s prefill_graph=%s",
+        "UCM layerwise saver enabled: tp_rank=%d writer=%s",
         linker._tp_rank,
         linker._save_owner,
-        has_graph,
     )
 
 
@@ -299,28 +219,10 @@ def _patch_scheduler(scheduler, worker_cls):
 
 
 def _patch_graph(runner_cls):
-    from sglang.srt.model_executor.runner_backend.breakable_cuda_graph_backend import (
-        BreakableCudaGraphBackend,
-    )
-    from sglang.srt.model_executor.runner_backend.tc_piecewise_cuda_graph_backend import (
-        TcPiecewiseCudaGraphBackend,
-    )
-
     capture = runner_cls.capture
 
     @wraps(capture)
     def capture_prefill(self, *args, **kwargs):
-        self._ucm_layerwise_put = (
-            _selected(self.model_runner.server_args)
-            and isinstance(
-                self.backend, (BreakableCudaGraphBackend, TcPiecewiseCudaGraphBackend)
-            )
-            and _layerwise_save_skip_reason(self.model_runner) is None
-        )
-        if not self._ucm_layerwise_put:
-            return capture(self, *args, **kwargs)
-
-        self._ucm_tc_piecewise = isinstance(self.backend, TcPiecewiseCudaGraphBackend)
         token = _active_saver.set(None)
         try:
             return capture(self, *args, **kwargs)
@@ -330,26 +232,15 @@ def _patch_graph(runner_cls):
     runner_cls.capture = capture_prefill
 
 
-def apply():
+def _install_hooks():
     from sglang.srt.managers import scheduler, tp_worker
 
-    initialize = scheduler.Scheduler.init_model_worker
-    if getattr(initialize, "_ucm_layerwise_put", False):
+    if getattr(scheduler.Scheduler.run_batch, "_ucm_layerwise_put", False):
         return
+    from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
+        PrefillCudaGraphRunner,
+    )
 
-    @wraps(initialize)
-    def init_model_worker(self, *args, **kwargs):
-        if _selected(self.server_args) and not getattr(
-            scheduler.Scheduler.run_batch, "_ucm_layerwise_put", False
-        ):
-            from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
-                PrefillCudaGraphRunner,
-            )
-
-            _patch_graph(PrefillCudaGraphRunner)
-            _patch_scheduler(scheduler, tp_worker.TpModelWorker)
-            scheduler.Scheduler.run_batch._ucm_layerwise_put = True
-        return initialize(self, *args, **kwargs)
-
-    init_model_worker._ucm_layerwise_put = True
-    scheduler.Scheduler.init_model_worker = init_model_worker
+    _patch_graph(PrefillCudaGraphRunner)
+    _patch_scheduler(scheduler, tp_worker.TpModelWorker)
+    scheduler.Scheduler.run_batch._ucm_layerwise_put = True

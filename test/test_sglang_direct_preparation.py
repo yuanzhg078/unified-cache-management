@@ -1,6 +1,7 @@
 """Exercise Python preparation without SGLang, torch or native UCM libraries."""
 
 import array
+import hashlib
 import os
 import queue
 import sys
@@ -762,6 +763,26 @@ class LayoutPreparationTest(unittest.TestCase):
         self.assertEqual(calls[0][1], [0, 0, 1, 1])
         np.testing.assert_array_equal(calls[0][2], transfer.addresses.reshape(4, 1))
 
+    def test_block_ids_ignore_cp_and_keep_nonreplicated_tp_separate(self):
+        def block_ids(cp_rank, tp_rank, pp_rank=0):
+            adapter = adapter_module.UcmDirectStoreAdapter(
+                connector_name="test",
+                module_path=None,
+                store_config={},
+                identity={
+                    "attn_cp_rank": cp_rank,
+                    "tp_rank": tp_rank,
+                    "pp_rank": pp_rank,
+                    "rank_replicated": False,
+                },
+            )
+            return adapter._block_ids(self.transfer())
+
+        ids = block_ids(cp_rank=0, tp_rank=0)
+        self.assertEqual(ids, block_ids(cp_rank=1, tp_rank=0))
+        self.assertNotEqual(ids, block_ids(cp_rank=0, tp_rank=1))
+        self.assertNotEqual(ids, block_ids(cp_rank=0, tp_rank=0, pp_rank=1))
+
     def test_shared_dsa_page_uses_global_shards_for_both_put_paths_and_get(self):
         native = types.SimpleNamespace(
             Dump=Mock(return_value=1), Load=Mock(return_value=2)
@@ -809,14 +830,13 @@ class LayoutPreparationTest(unittest.TestCase):
                 device_module=types.SimpleNamespace(current_device=lambda: 0),
             ),
         ):
-            for rank, owned in [(0, (0, 1)), (1, (2, 3)), (1, None)]:
+            for rank, owned in [(0, (0,)), (1, (1, 2, 3)), (1, None)]:
                 layers = owned if owned is not None else (0, 1, 2, 3)
                 group = f"kv_24x{len(layers)}"
                 linker = object.__new__(linker_module.UcmDirectLinker)
                 linker._tp_rank = linker._dp_rank = linker._attn_dp_rank = 0
                 linker._tp_size = 1
                 linker._owned_layers = owned
-                linker._kv_cache = types.SimpleNamespace(dtype="float8_e4m3fn")
                 linker.num_layers = 4
                 linker.page_size = 64
                 linker.pool_group = types.SimpleNamespace(rank_replicated=True)
@@ -825,7 +845,9 @@ class LayoutPreparationTest(unittest.TestCase):
                     linker_module.PoolName.INDEXER: None,
                 }
                 linker._bundles = [
-                    types.SimpleNamespace(layers=layers, tensor_size_list=(8, 16))
+                    types.SimpleNamespace(
+                        layers=layers, tensor_size_list=(8, 16), shard_size=24
+                    )
                 ]
                 params = types.SimpleNamespace(
                     pp_rank=0, pp_size=1, attn_cp_rank=rank, attn_cp_size=2
@@ -870,7 +892,12 @@ class LayoutPreparationTest(unittest.TestCase):
             lookup_ids = [
                 call.args[0] for call in store.lookup_on_prefix.call_args_list
             ]
-            self.assertEqual(lookup_ids, [lookup_ids[0]] * 3)
+            model_hash = hashlib.sha256(b"model").hexdigest()[:16]
+            expected_ids = [
+                hashlib.md5(f"model-{model_hash}_pp0|kv_24x4|{key}".encode()).digest()
+                for key in ("a", "b")
+            ]
+            self.assertEqual(lookup_ids, [expected_ids] * 3)
             for call in factory.call_args_list:
                 store_config = call.args[1]
                 self.assertEqual(store_config["block_size"], 4 * 24)
@@ -887,14 +914,14 @@ class LayoutPreparationTest(unittest.TestCase):
             self.assertEqual(len(tasks), 1)
             _, indexes, rows, _ = native.Dump.call_args.args
             np.testing.assert_array_equal(indexes, [2, 2])
-            np.testing.assert_array_equal(rows, transfer.addresses[0])
+            np.testing.assert_array_equal(rows, transfer.addresses[1])
 
             get = adapter.prepare_load([lazy])
-            self.assertEqual(set(get), {2, 3})
+            self.assertEqual(set(get), {1, 2, 3})
             adapter.submit_prepared_load_layer(get, 3)
             _, indexes, rows, _, _ = native.Load.call_args.args
             np.testing.assert_array_equal(indexes, [3, 3])
-            np.testing.assert_array_equal(rows, transfer.addresses[1])
+            np.testing.assert_array_equal(rows, transfer.addresses[2])
 
     def test_custom_pipeline_stores_keep_their_public_methods(self):
         calls, dumped = [], []
