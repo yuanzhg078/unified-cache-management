@@ -9,7 +9,7 @@
 | CUDA DSA eager prefill | 本层经 `set_mla_kv_buffer()` 提交缓存写入后触发逐层 PUT，含 chunked prefill。混部脚本默认是 TP=8、attention CP=8 的 `interleave` eager 路径 |
 | Breakable / `tc_piecewise` prefill | 实际回放通过 Python setter 触发逐层 PUT。SGLang 按本轮形状选择回放或 eager，两者共用保存计划 |
 | Full prefill Graph | 选择动态 `UcmLayerWiseLinker` 时，兼容补丁读取解析后的 `prefill.backend` 并在启动校验时报错。Decode Graph 有独立配置 |
-| 混部 PP | 普通 DSA 按 stage 做逐层 PUT，暂按外部缓存未命中调度。验证配置见第 8 节 |
+| 混部 PP | 单副本混部 DSA 按 stage 做逐层 PUT 和 GET。验证配置见第 8 节 |
 | DSA Cache Layer Split | Mooncake PD prefill 按 CP rank 的持有层写入同一个共享对象，要求 PP=1 |
 
 本设计对应 SGLang v0.5.20 和 v0.5.21 的 UCM 兼容接入。缓存工厂选中 `UcmLayerWiseLinker` 后，绑定依赖设备池的 `set_mla_kv_buffer()` 和 allocator 的 `_release_page_ids()`。实际逐层提交发生在前向调用 setter 时。版本选择和绑定顺序见第 6 节。 [启动参数校验](../../../ucm/integration/sglang/patch/v0520/server_args_patch.py#L83) · [混部脚本](../../../examples/sglang_asu_mix.sh)
@@ -438,7 +438,7 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 | --- | --- |
 | 层号 | 模型向设备池 setter 传全局层号。UCM 用 `layer_id - pool.start_layer` 得到 stage 内层号再提交 PUT。假设 PP1 从全局第 32 层开始，第 32 层的 PUT 对应本地第 0 层。 |
 | 缓存键 | 同一逻辑页使用相同的 `page_key`。`block_id` 按 PP rank、PP size 和 stage 的起始层与层数隔离，非 TP 副本布局还编码 TP size 和 TP rank。切换层分配后，以新布局填充缓存。`PP=1` 沿用原键 |
-| 外部命中 | `UcmLayerWiseLinker` 在 `PP > 1` 时暂按外部缓存未命中调度。设备侧仍可匹配本地前缀 |
+| 外部命中 | 普通文本请求进入 pipeline 前，各 rank 的后台线程通过独立 Gloo 组确定共同可恢复页数。各 stage 逐层加载设备缓存缺少的页 |
 | 回执 | 各 stage 独立提交和等待本地 I/O，只在 stage 内的 attention CP、attention TP 组汇总 FIFO 完成项 |
 
 跨 PP 的阻塞式前缀同步可能和 SGLang 的结果回传互相等待。PP 的结果收发沿用 SGLang 原有调度顺序。 [逐层 PUT 挂点](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py) · [PP 缓存身份](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L353)
@@ -456,6 +456,7 @@ EXTRA_ARGS='--pp-size 2 --disable-overlap-schedule --cuda-graph-backend-prefill 
 bash "$mix_no_cp"
 ```
 
-1. 查看两级 PP 都打印 `UCM layerwise saver enabled`，并核对各自的 `pp_rank` 和 `layer_start`。启动日志同时标明 PP 下暂不读取外部缓存。
+1. 查看两级 PP 都打印 `UCM layerwise saver enabled`，并核对各自的 `pp_rank` 和 `layer_start`。
 2. 发送一个不足一页的短请求，检查推理能返回。
 3. 再发送包含多个完整页的冷请求。在两个 stage 的写入 rank 上确认出现 `layerwise_put`，本地层号都从 0 开始。
+4. 等冷请求写完，调用 `/flush_cache` 清设备缓存，重发相同输入。在两个 stage 核对 `[CacheIO] op=layerwise_get` 及推理结果。如果一个 stage 仅有前两页，最多恢复两页。

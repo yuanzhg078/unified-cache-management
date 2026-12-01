@@ -512,6 +512,8 @@ def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
         protected_size=lambda: 0,
         token_to_kv_pool_allocator=SimpleNamespace(_release_page_ids=Mock()),
     )
+    bind_pp = Mock()
+    monkeypatch.setattr(patch_module, "_bind_pp", bind_pp)
     layer_start = 4 if pp_size > 1 else 0
     pool = SimpleNamespace(set_mla_kv_buffer=Mock(), start_layer=layer_start)
     runner = SimpleNamespace(token_to_kv_pool=pool)
@@ -530,10 +532,9 @@ def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
     assert "writer=True" in caplog.text
 
     if pp_size > 1:
-        assert linker.lookup("rid", []) == []
-        lookup.assert_not_called()
-        assert "external cache reads disabled with PP" in caplog.text
+        bind_pp.assert_called_once_with(cache, linker)
     else:
+        bind_pp.assert_not_called()
         assert linker.lookup("rid", []) == [1]
         lookup.assert_called_once_with("rid", [])
 

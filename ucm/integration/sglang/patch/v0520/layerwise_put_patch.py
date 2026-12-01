@@ -116,11 +116,7 @@ def bind(cache, worker, linker):
     layer_start = 0
     if getattr(cache, "pp_size", 1) > 1:
         layer_start = pool.start_layer
-        linker.lookup = _miss_pp_prefix
-        logger.warning(
-            "UCM layerwise saver: external cache reads disabled with PP; "
-            "cross-stage prefix agreement is unavailable"
-        )
+        _bind_pp(cache, linker)
     protected_size = cache.protected_size
     # The tree no longer counts pages it has returned to the allocator.
     cache.protected_size = lambda: protected_size() + linker.deferred_source_tokens()
@@ -161,10 +157,10 @@ def bind(cache, worker, linker):
     )
 
 
-def _miss_pp_prefix(rid, transfers, *, resume=True):
-    # A stage-local hit cannot determine a common prefix across PP stages.
-    # Blocking for the other stages here can stall SGLang's output exchange.
-    return []
+def _bind_pp(cache, linker):
+    from .pp_prefix import bind_pp
+
+    bind_pp(cache, linker)
 
 
 def _patch_scheduler(scheduler, worker_cls):
