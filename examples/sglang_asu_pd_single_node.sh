@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Single-node PD test for UCM + DSA cache layer split with a fake ASU.
 #
-#   prefill  GPU [P_BASE_GPU, P_BASE_GPU+P_TP)  sglang_asu_mix.sh, UCM linker, layer split
+#   prefill  GPU [P_BASE_GPU, P_BASE_GPU+P_TP)  sglang_asu_pd_prefill.sh, UCM linker, layer split
 #   decode   GPU [D_BASE_GPU, D_BASE_GPU+D_TP)  plain Mooncake decode, no UCM linker
 #   router   sglang_router PD mode
 #
@@ -179,7 +179,7 @@ start_prefill() {
     export DISAGGREGATION_MODE=prefill UCM_DSA_CACHE_LAYER_SPLIT=$layer_split
     export MODEL_PATH=$model_path PYTHON_BIN=$python_bin UCM_CONFIG_FILE=$ucm_config_file
     export LOG_DIR=$state_dir LOG_FILE=- EXTRA_ARGS=${P_EXTRA_ARGS:-}
-    exec setsid bash "$script_dir/sglang_asu_mix.sh" >"$log_file" 2>&1 </dev/null
+    exec setsid bash "$script_dir/sglang_asu_pd_prefill.sh" >"$log_file" 2>&1 </dev/null
   ) &
   echo $! >"$state_dir/prefill.pid"
 }

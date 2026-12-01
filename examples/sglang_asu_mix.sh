@@ -9,43 +9,10 @@ python_bin=${PYTHON_BIN:-python}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}
 
-# Optional overrides. Defaults keep the original single-worker TP8/CP8 launch;
-# sglang_asu_pd_single_node.sh uses them to place a prefill worker on part of
-# the GPUs.
+# Optional overrides for the single-worker TP8/CP8 launch.
 tp_size=${TP_SIZE:-8}
 attn_cp_size=${ATTN_CP_SIZE:-$tp_size}
 log_file=${LOG_FILE:-}  # "-" disables the tee and writes to stdout only.
-
-disaggregation_mode=${DISAGGREGATION_MODE:-null}
-if [[ ${UCM_DSA_CACHE_LAYER_SPLIT:-0} == 1 ]]; then
-  if [[ $disaggregation_mode != null && $disaggregation_mode != prefill ]]; then
-    printf 'UCM_DSA_CACHE_LAYER_SPLIT=1 needs a prefill worker, got DISAGGREGATION_MODE=%s\n' \
-      "$disaggregation_mode" >&2
-    exit 1
-  fi
-  export UCM_DSA_CACHE_LAYER_SPLIT=1
-  disaggregation_mode=prefill
-fi
-case $disaggregation_mode in
-  null)
-    disaggregation_args=(--disaggregation-mode null)
-    ;;
-  prefill)
-    disaggregation_args=(
-      --disaggregation-mode prefill
-      --disaggregation-transfer-backend mooncake
-    )
-    if [[ ${UCM_DSA_CACHE_LAYER_SPLIT:-0} == 1 ]]; then
-      disaggregation_args+=(--enable-dsa-cache-layer-split --disable-prefill-cuda-graph)
-    fi
-    [[ -n ${IB_DEVICE:-} ]] && disaggregation_args+=(--disaggregation-ib-device "$IB_DEVICE")
-    [[ -n ${BOOTSTRAP_PORT:-} ]] && disaggregation_args+=(--disaggregation-bootstrap-port "$BOOTSTRAP_PORT")
-    ;;
-  *)
-    printf 'Unsupported DISAGGREGATION_MODE: %s (null or prefill)\n' "$disaggregation_mode" >&2
-    exit 1
-    ;;
-esac
 
 placement_args=()
 [[ -n ${BASE_GPU_ID:-} ]] && placement_args+=(--base-gpu-id "$BASE_GPU_ID")
@@ -111,7 +78,7 @@ launch_cmd=("$python_bin" -m sglang.launch_server \
   --watchdog-timeout 3600 \
   --page-size 64 \
   --chunked-prefill-size 16384 \
-  "${disaggregation_args[@]}" \
+  --disaggregation-mode null \
   ${placement_args[@]+"${placement_args[@]}"} \
   --enable-unified-cache-external-linker \
   --unified-cache-external-linker-backend dynamic \

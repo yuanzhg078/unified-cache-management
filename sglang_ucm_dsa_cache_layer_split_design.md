@@ -6,12 +6,12 @@
 
 **同一逻辑页使用一个 ASU key，所有 CP rank 共写一个全层对象。** 拆层时每个 rank 只访问自己持有的层。完整副本模式使用相同的对象，可以和拆层模式互相复用缓存。两种模式需要使用同一 ASU 节点和 namespace，以及相同的模型、页大小和片段布局。方案覆盖 eager prefill、普通 PUT、逐层 PUT、EXISTS 和逐层 GET，要求各层都有 KV 和 Indexer 且片段长度固定。带 MTP draft buffer 的布局需要单独定义层归属和远端格式。
 
-UCM 沿用 SGLang 的层归属、设备缓存与广播时序，并采用原生 KvClient 的全局 offset 布局。Adapter 用本地地址行定位显存，用模型层号定位 ASU 对象里的 shard。`sglang_asu_mix.sh` 默认使用 `--disaggregation-mode null`，可用于完整副本回归。拆层验收使用 Mooncake PD prefill 和包含 layer split pool 的 SGLang 构建。 [参考设计](../../1_sglang/sglang_zy/sglang/kv_client_dsa_cache_layer_split_design.md) · [UCM 启动示例](examples/sglang_asu_mix.sh)
+UCM 沿用 SGLang 的层归属、设备缓存与广播时序，并采用原生 KvClient 的全局 offset 布局。Adapter 用本地地址行定位显存，用模型层号定位 ASU 对象里的 shard。`sglang_asu_mix.sh` 使用 `--disaggregation-mode null`，可用于完整副本回归。拆层验收使用 Mooncake PD prefill 和包含 layer split pool 的 SGLang 构建。 [参考设计](../../1_sglang/sglang_zy/sglang/kv_client_dsa_cache_layer_split_design.md) · [混部脚本](examples/sglang_asu_mix.sh) · [单机 PD 脚本](examples/sglang_asu_pd_single_node.sh)
 
-mix 脚本可以这样启动拆层 prefill worker：
+使用独立脚本启动拆层 prefill worker。
 
 ```bash
-UCM_DSA_CACHE_LAYER_SPLIT=1 bash examples/sglang_asu_mix.sh
+UCM_DSA_CACHE_LAYER_SPLIT=1 bash examples/sglang_asu_pd_prefill.sh
 ```
 
 脚本在拆层模式下使用 `--disaggregation-mode prefill`、`--disaggregation-transfer-backend mooncake`、`--enable-dsa-cache-layer-split` 和 `--disable-prefill-cuda-graph`。可通过 `PYTHON_BIN` 指定安装了拆层 SGLang 的 Python。端到端生成还需要独立的 PD decode worker 和 router。首版使用示例 YAML 中的单节点 fake ASU，运行前需重新构建 UCM 原生库。
