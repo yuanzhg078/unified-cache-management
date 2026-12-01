@@ -9,7 +9,7 @@
 | CUDA DSA eager prefill | 本层经 `set_mla_kv_buffer()` 提交缓存写入后触发逐层 PUT，含 chunked prefill。混部脚本默认是 TP=8、attention CP=8 的 `interleave` eager 路径 |
 | Breakable / `tc_piecewise` prefill | 实际回放通过 Python setter 触发逐层 PUT。SGLang 按本轮形状选择回放或 eager，两者共用保存计划 |
 | Full prefill Graph | 选择动态 `UcmLayerWiseLinker` 时，兼容补丁读取解析后的 `prefill.backend` 并在启动校验时报错。Decode Graph 有独立配置 |
-| 混部 PP | 普通 DSA 按 stage 做逐层 I/O，在批次调度入口同步外部命中。验证配置见第 8 节 |
+| 混部 PP | 普通 DSA 按 stage 做逐层 PUT，暂按外部缓存未命中调度。验证配置见第 8 节 |
 | DSA Cache Layer Split | Mooncake PD prefill 按 CP rank 的持有层写入同一个共享对象，要求 PP=1 |
 
 本设计对应 SGLang v0.5.20 和 v0.5.21 的 UCM 兼容接入。缓存工厂选中 `UcmLayerWiseLinker` 后，绑定依赖设备池的 `set_mla_kv_buffer()` 和 allocator 的 `_release_page_ids()`。实际逐层提交发生在前向调用 setter 时。版本选择和绑定顺序见第 6 节。 [启动参数校验](../../../ucm/integration/sglang/patch/v0520/server_args_patch.py#L83) · [混部脚本](../../../examples/sglang_asu_mix.sh)
@@ -118,7 +118,7 @@ Wrapper 的 `cache_linker` 按 `UnifiedCacheLinker` 接口调用。逐层子类�
 | 位置 | 职责 |
 | --- | --- |
 | `UcmDirectLinker` | 提供 pool 解析、`_page_transfers()`、Store 初始化、lookup、GET 和普通 PUT。普通 PUT 的轮询、回收与 FIFO 结果发布沿用现有 offload worker |
-| `UcmLayerWiseLinker` | `begin_layerwise_save()` 登记计划并返回 `save_index`，`finish_forward()` 登记前向结果。按页 key 和物理页 ID 跟踪回执，供节点 ACK、页释放和 PP 命中探测使用 |
+| `UcmLayerWiseLinker` | `begin_layerwise_save()` 登记计划并返回 `save_index`，`finish_forward()` 登记前向结果。按页 key 和物理页 ID 跟踪回执，供节点 ACK 和页释放使用 |
 | `LayerwiseSaver` | 维护分配编号所用的 `producer_index` 和本轮前向所用的 `consumer_index`。`save_layer(layer_id)` 取当前编号，记录 ready event 并入队 |
 | `save_plans[save_index]` | 保存 transfers、待保护的物理页 ID、已入队层、待处理层计数、描述符和批次 Future。预期层集合 `_save_layers` 从 Linker 的本地 bundle 推导 |
 | `UcmDirectStoreAdapter` | `prepare_offload()` 复用加载的描述符准备逻辑，`submit_prepared_offload_layer()` 只提交当前层对应的 shard |
@@ -364,7 +364,7 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 | 发布节点 ACK | 已接纳的普通 PUT 和逐层 `_NodeAck` 共用结果 FIFO。逐层 ACK 依据关联的批次 Future 得出本地结果 |
 | 更新缓存树 | `commit_completed_offloads()` 使用跨 rank 汇总后的节点结果。成功时标记外部副本，收尾时解除节点锁。节点拆分继续由 `replace_pending_offload_node()` 处理 |
 
-完成回执通过 attention CP、attention TP 组同步，混部 PP 调度时再走 PP 组。释放源页看共同完成数，标记外部副本看节点 ACK 的成功结果。I/O 等待和 Future 回调在保存状态锁外执行。 [回执汇总](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L149)
+完成回执通过当前 stage 内的 attention CP、attention TP 组同步。释放源页看共同完成数，标记外部副本看节点 ACK 的成功结果。I/O 等待和 Future 回调在保存状态锁外执行。 [回执汇总](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py)
 
 ### 4.1 页与批次回执的关联
 
@@ -401,7 +401,6 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 | `model_executor/runner/prefill_cuda_graph_runner.py` 的 `capture()` | 暂停捕获和 warmup 期间的保存绑定 |
 | `mem_cache/allocator/paged.py` 的 `PagedTokenToKVPoolAllocator._release_page_ids()` | `free()`、`free_page_ids()` 及批量释放汇合于此。对启用逐层 PUT 的 allocator 实例记录页 pin，延迟仍被 pin 的页进入可分配列表，最后一次 unpin 时转交原释放逻辑 |
 | `UnifiedRadixCache.check_hicache_events()` | 缓存实例改用 `_CachePut.check_events()`，汇总完成数量和结果，沿用 Wrapper 的 load/offload 消费和节点锁流程 |
-| `Scheduler.get_next_batch_to_run()` | 混部 PP 先异步转发上一轮已收到的结果，再探测并同步前缀，最后执行原有批次调度。离开调度入口时清理这次 PP 查询结果 |
 
 普通和 overlap 路径共用 Scheduler 的 `resolve_forward_inputs()` 挂点。解析输入后为本批准备一次计划，Scheduler 负责正常返回或异常时的批次结算。PD mux 的 split-prefill 使用独立的 `forward_batch_split_prefill()` 路径，由树侧触发普通 PUT。
 
@@ -429,7 +428,7 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 | PUT / GET 端到端 | 用冷请求触发 PUT，等待写完后清设备缓存，重发同一请求检查外部命中和逐层 GET。Graph 用例核对实际回放，纯 GET 回放也应通过 getter 按层等待。注入单 rank 写失败后核对节点 ACK |
 | I/O 与计算重叠 | 延迟早期层的 `wait()`，检查后续层仍可提交。在 GPU 时间线上对比写入区间、后续层前向和 prefill TTFT |
 
-启动日志 `UCM layerwise saver enabled` 表示当前 worker 已完成绑定，并打印 `pp_rank`、`layer_start`、`tp_rank` 和 `writer`。`UCM layerwise saver submitted first PUT` 与 `[CacheIO] op=layerwise_put` 分别表明本地提交和等待路径已走到。`[CacheIO]` 的 `completion` 字段表示等待方式，一行日志本身不能确认整个批次已经写完。 [绑定日志](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L233) · [提交与等待日志](../../../ucm/integration/sglang/ucm_direct_linker.py#L1529)
+启动日志 `UCM layerwise saver enabled` 表示当前 worker 已完成绑定，并打印 `pp_rank`、`layer_start`、`tp_rank` 和 `writer`。`UCM layerwise saver submitted first PUT` 与 `[CacheIO] op=layerwise_put` 分别表明本地提交和等待路径已走到。`[CacheIO]` 的 `completion` 字段表示等待方式，一行日志本身不能确认整个批次已经写完。 [绑定日志](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L156) · [提交与等待日志](../../../ucm/integration/sglang/ucm_direct_linker.py#L1529)
 
 ## 8. Pipeline Parallelism（PP）适配
 
@@ -437,14 +436,12 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 
 | 环节 | PP 行为 |
 | --- | --- |
-| 层号 | 模型向设备池 setter 传全局层号。UCM 用 `layer_id - pool.start_layer` 得到 stage 内层号再提交 PUT。假设 PP1 从全局第 32 层开始，第 32 层的 PUT 对应本地第 0 层。GET 也按本地层号加载，SGLang getter 等待同一个本地层号的 counter。 |
-| 缓存键 | 同一逻辑页使用相同的 `page_key`。`block_id` 按 PP rank、PP size 和 stage 的起始层与层数隔离，非 TP 副本布局还编码 TP size 和 TP rank。每个 stage 的 PUT 和 GET 使用同一个 block ID。切换层分配后，以新布局填充缓存。`PP=1` 沿用原键 |
-| 外部命中 | 每个 microbatch 在 `get_next_batch_to_run()` 入口探测等待队列，从序列首个完整页查询。本地仍有未完成或失败回执时，从该页截断探测。各 stage 交换请求 ID、末页 hash 和命中页数，取同一哈希链上的共同连续前缀。实际 GET 只读设备缓存未命中的尾部 |
-| 回执 | 各 stage 独立提交和等待本地 I/O。在同一调度入口按 attention CP、attention TP 和 PP 组汇总 FIFO 完成项。前向仍按本地层等待 GET |
+| 层号 | 模型向设备池 setter 传全局层号。UCM 用 `layer_id - pool.start_layer` 得到 stage 内层号再提交 PUT。假设 PP1 从全局第 32 层开始，第 32 层的 PUT 对应本地第 0 层。 |
+| 缓存键 | 同一逻辑页使用相同的 `page_key`。`block_id` 按 PP rank、PP size 和 stage 的起始层与层数隔离，非 TP 副本布局还编码 TP size 和 TP rank。切换层分配后，以新布局填充缓存。`PP=1` 沿用原键 |
+| 外部命中 | `UcmLayerWiseLinker` 在 `PP > 1` 时暂按外部缓存未命中调度。设备侧仍可匹配本地前缀 |
+| 回执 | 各 stage 独立提交和等待本地 I/O，只在 stage 内的 attention CP、attention TP 组汇总 FIFO 完成项 |
 
-[PP 前缀探测与调度挂点](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L34) · [PP 缓存身份](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L353)
-
-非最后一个 stage 进入下一轮调度时，下游可能还在等它转发上一轮的结果。UCM 在进入跨 PP 前缀同步前先发出这笔异步转发，发送句柄仍交给 SGLang 原有队列在下一次结果交换时回收。这样下游可以结束上一轮并进入本轮同步。
+跨 PP 的阻塞式前缀同步可能和 SGLang 的结果回传互相等待。PP 的结果收发沿用 SGLang 原有调度顺序。 [逐层 PUT 挂点](../../../ucm/integration/sglang/patch/v0520/layerwise_put_patch.py) · [PP 缓存身份](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L353)
 
 在运行 SGLang 的机器上，从仓库根目录启动 8 卡混部验证。
 
@@ -459,7 +456,6 @@ EXTRA_ARGS='--pp-size 2 --disable-overlap-schedule --cuda-graph-backend-prefill 
 bash "$mix_no_cp"
 ```
 
-1. 查看两级 PP 都打印 `UCM layerwise saver enabled`，并核对各自的 `pp_rank` 和 `layer_start`。
-2. 发送包含多个完整页的冷请求。在两个 stage 的写入 rank 上确认出现 `layerwise_put`，本地层号都从 0 开始。
-3. 等逐层写入完成后，调用 `/flush_cache` 清空设备缓存，再重发同一请求。确认两个 stage 都出现 `layerwise_get`，恢复相同的连续页数，并对比冷、热请求的输出。
-4. 使用只留有部分 stage 数据的缓存验证 miss。例如 PP0 有 4 页且 PP1 只有前 2 页时，本轮最多从外部恢复 2 页。任一 stage 缺少第一页时，本轮外部命中为 0。
+1. 查看两级 PP 都打印 `UCM layerwise saver enabled`，并核对各自的 `pp_rank` 和 `layer_start`。启动日志同时标明 PP 下暂不读取外部缓存。
+2. 发送一个不足一页的短请求，检查推理能返回。
+3. 再发送包含多个完整页的冷请求。在两个 stage 的写入 rank 上确认出现 `layerwise_put`，本地层号都从 0 开始。

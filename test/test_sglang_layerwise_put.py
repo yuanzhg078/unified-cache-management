@@ -2,12 +2,12 @@
 
 import sys
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
 from queue import Empty, Queue
-from threading import Barrier, Event, Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -499,11 +499,12 @@ def test_prefill_graph_uses_setter_on_replay(monkeypatch):
 
 @pytest.mark.parametrize("pp_size", [1, 2])
 def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
+    lookup = Mock(return_value=[1])
     linker = SimpleNamespace(
         saver=Mock(),
         _tp_rank=0,
         _save_owner=True,
-        lookup=Mock(),
+        lookup=lookup,
     )
     cache = SimpleNamespace(
         pp_size=pp_size,
@@ -517,7 +518,6 @@ def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
     worker = SimpleNamespace(model_runner=runner)
 
     monkeypatch.setattr(patch_module, "_install_hooks", lambda: None)
-    monkeypatch.setattr(patch_module, "_install_pp_hook", lambda: None)
     monkeypatch.setattr(
         patch_module.torch,
         "compiler",
@@ -529,166 +529,17 @@ def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
     assert worker._ucm_layerwise_saver is linker.saver
     assert "writer=True" in caplog.text
 
+    if pp_size > 1:
+        assert linker.lookup("rid", []) == []
+        lookup.assert_not_called()
+        assert "external cache reads disabled with PP" in caplog.text
+    else:
+        assert linker.lookup("rid", []) == [1]
+        lookup.assert_called_once_with("rid", [])
+
     token = patch_module._active_saver.set(linker.saver)
     try:
         pool.set_mla_kv_buffer(SimpleNamespace(layer_id=layer_start + 3))
     finally:
         patch_module._active_saver.reset(token)
     linker.saver.save_layer.assert_called_once_with(3)
-
-
-@pytest.mark.parametrize(
-    ("remote", "pending", "expected"),
-    [
-        (("c", 2), False, [1]),
-        (("c", 0), False, []),
-        (("c", 3), True, []),
-        (("d", 3), False, []),
-    ],
-)
-def test_pp_admission_uses_common_ready_prefix(monkeypatch, remote, pending, expected):
-    storage = SimpleNamespace(
-        PoolName=SimpleNamespace(KV="kv"),
-        PoolTransfer=lambda name, keys: SimpleNamespace(name=name, keys=keys),
-    )
-    monkeypatch.setitem(sys.modules, "sglang.srt.mem_cache.hicache_storage", storage)
-    monkeypatch.setitem(
-        sys.modules,
-        "sglang.srt.mem_cache.radix_cache",
-        SimpleNamespace(RadixKey=lambda ids, _extra_key, *, limit, **_: ids[:limit]),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "sglang.srt.mem_cache.utils",
-        SimpleNamespace(
-            get_storage_hash_str=lambda key, _anchor, *, page_size: key[::page_size]
-        ),
-    )
-    cache = SimpleNamespace(
-        page_size=2,
-        pp_size=2,
-        pp_group=object(),
-        tree_core=SimpleNamespace(is_eagle=False),
-    )
-
-    def gather(stage_hits, local_hits, *, group):
-        assert group is cache.pp_group
-        assert local_hits == {"rid": ("c", 1 if pending else 3)}
-        stage_hits[:] = [local_hits, {"rid": remote}]
-
-    monkeypatch.setattr(
-        patch_module.torch,
-        "distributed",
-        SimpleNamespace(all_gather_object=gather),
-        raising=False,
-    )
-    linker = SimpleNamespace(
-        lookup=lambda _rid, transfers, *, resume: list(
-            range(1, len(transfers[0].keys) + 1)
-        ),
-        get_layerwise_receipts=lambda keys: (
-            [Future()] if pending and keys == ("b",) else []
-        ),
-    )
-    req = SimpleNamespace(
-        rid="rid",
-        origin_input_ids=["a", "x", "b", "x", "c", "x", "y"],
-        output_ids=[],
-        positional_embed_overrides=None,
-        extra_key=None,
-        cache_salt=None,
-        _compute_max_prefix_len=lambda n: n - 1,
-    )
-    cache_put = patch_module._CachePut(cache, linker)
-    cache._ucm_layerwise_put = cache_put
-
-    class Scheduler:
-        tree_cache = cache
-        waiting_queue = [req]
-        pp_outputs = None
-
-        def get_next_batch_to_run(self):
-            return cache_put.lookup("rid", [storage.PoolTransfer("kv", ["b", "c"])])
-
-        def _pp_commit_send_output_work_and_preprocess_output_tensors(self):
-            pass
-
-    monkeypatch.setitem(
-        sys.modules,
-        "sglang.srt.managers.scheduler",
-        SimpleNamespace(Scheduler=Scheduler),
-    )
-    patch_module._install_pp_hook()
-    assert Scheduler().get_next_batch_to_run() == expected
-    assert cache_put.pp_prefixes is None
-
-
-def test_pp_relay_unblocks_next_stage_before_prefix_sync(monkeypatch):
-    prefix_sync = Barrier(2, timeout=3)
-    prior_output_received = Event()
-    relay_work = object()
-    prior_work = object()
-
-    def probe(_requests):
-        prefix_sync.wait()
-        return {}
-
-    class Scheduler:
-        waiting_queue = []
-
-        def __init__(self, *, is_last_rank):
-            self.pp_group = SimpleNamespace(is_last_rank=is_last_rank)
-            self.pp_outputs = (
-                None if is_last_rank else SimpleNamespace(tensors={"token_ids": [42]})
-            )
-            self.send_output_work = [prior_work]
-            self.waited = []
-            self.send_count = 0
-            cache_put = patch_module._CachePut(
-                SimpleNamespace(pp_size=2), SimpleNamespace(lookup=Mock())
-            )
-            cache_put.probe_pp_prefixes = probe
-            self.tree_cache = SimpleNamespace(_ucm_layerwise_put=cache_put)
-
-        def get_next_batch_to_run(self):
-            return "scheduled"
-
-        def _pp_send_dict_to_next_stage(self, tensors, *, async_send, msg_type):
-            assert tensors == {"token_ids": [42]}
-            assert async_send and msg_type == "output"
-            self.send_count += 1
-            prior_output_received.set()
-            return [relay_work]
-
-        def _pp_commit_send_output_work_and_preprocess_output_tensors(self):
-            self.waited.extend(self.send_output_work)
-            self.send_output_work = []
-            assert self.pp_outputs is None  # Native exchange must not send it again.
-            return "exchanged"
-
-    monkeypatch.setitem(
-        sys.modules,
-        "sglang.srt.managers.scheduler",
-        SimpleNamespace(Scheduler=Scheduler),
-    )
-    patch_module._install_pp_hook()
-    first = Scheduler(is_last_rank=False)
-    last = Scheduler(is_last_rank=True)
-
-    def schedule_last_stage():
-        assert prior_output_received.wait(3)
-        return last.get_next_batch_to_run()
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        downstream = executor.submit(schedule_last_stage)
-        upstream = executor.submit(first.get_next_batch_to_run)
-        assert upstream.result() == downstream.result() == "scheduled"
-
-    assert (
-        first._pp_commit_send_output_work_and_preprocess_output_tensors() == "exchanged"
-    )
-    assert first.waited == [prior_work]
-    assert first.send_output_work == [relay_work]
-    first._pp_commit_send_output_work_and_preprocess_output_tensors()
-    assert first.waited == [prior_work, relay_work]
-    assert first.send_count == 1

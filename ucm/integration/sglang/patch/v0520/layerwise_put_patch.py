@@ -28,84 +28,6 @@ class _CachePut:
     def __init__(self, cache, linker):
         self.cache = cache
         self.linker = linker
-        self.pp_prefixes = None
-        self.lookup_local = linker.lookup if getattr(cache, "pp_size", 1) > 1 else None
-        self.pp_forwarded_output_work = []
-
-    def probe_pp_prefixes(self, requests):
-        from sglang.srt.mem_cache.hicache_storage import PoolName, PoolTransfer
-        from sglang.srt.mem_cache.radix_cache import RadixKey
-        from sglang.srt.mem_cache.utils import get_storage_hash_str
-
-        page_size = self.cache.page_size
-        hashes_by_rid, local_hits = {}, {}
-        for req in requests:
-            if req.positional_embed_overrides is not None:
-                continue
-            ids = req.origin_input_ids + req.output_ids
-            key = RadixKey(
-                ids,
-                req.extra_key,
-                is_bigram=self.cache.tree_core.is_eagle,
-                limit=req._compute_max_prefix_len(len(ids)),
-                cache_salt=req.cache_salt,
-            )
-            end = len(key) // page_size * page_size
-            if not end:
-                continue
-            hashes = get_storage_hash_str(key[:end], None, page_size=page_size)
-            hashes_by_rid[req.rid] = hashes
-            ready = len(hashes)
-            # Some Stores expose a block while its layer PUTs are still in flight.
-            for index, page_key in enumerate(hashes):
-                if any(
-                    not receipt.done() or not receipt.result()
-                    for receipt in self.linker.get_layerwise_receipts((page_key,))
-                ):
-                    ready = index
-                    break
-            hit = []
-            if ready:
-                hit = self.lookup_local(
-                    req.rid,
-                    [PoolTransfer(PoolName.KV, keys=hashes[:ready])],
-                    resume=False,
-                )
-            local_hits[req.rid] = (hashes[-1], hit[-1] if hit else 0)
-
-        # The mixed PP loop forwards requests before entering this step on
-        # every microbatch. Request-level match calls are conditional.
-        stage_hits = [None] * self.cache.pp_size
-        torch.distributed.all_gather_object(
-            stage_hits, local_hits, group=self.cache.pp_group
-        )
-        prefixes = {}
-        for rid, hashes in hashes_by_rid.items():
-            end = len(hashes)
-            for hits in stage_hits:
-                last_hash, hit = hits.get(rid, (None, 0))
-                end = min(end, hit) if last_hash == hashes[-1] else 0
-            if end:
-                prefixes[rid] = hashes[:end]
-        return prefixes
-
-    def lookup(self, rid, transfers):
-        if self.pp_prefixes is None:
-            return self.lookup_local(rid, transfers)
-        from sglang.srt.mem_cache.hicache_storage import PoolName
-
-        prefix = self.pp_prefixes.get(rid)
-        keys = next((t.keys for t in transfers if t.name == PoolName.KV), None)
-        if not prefix or not keys:
-            return []
-        try:
-            start = prefix.index(keys[0])
-        except ValueError:
-            return []
-        count = min(len(keys), len(prefix) - start)
-        if prefix[start : start + count] != list(keys[:count]):
-            return []
-        return list(range(1, count + 1))
 
     def prepare(self, batch):
         from sglang.srt.mem_cache.hicache_storage import PoolName, PoolTransfer
@@ -165,8 +87,6 @@ class _CachePut:
             device="cpu",
         )
         cache._all_reduce_attn_groups(counts, minimum)
-        if self.pp_prefixes is not None:
-            torch.distributed.all_reduce(counts, op=minimum, group=cache.pp_group)
         load_count, offload_count, save_count = counts.tolist()
         wrapper.drain_loads(load_count)
         results = wrapper.take_completed_offloads(
@@ -175,10 +95,6 @@ class _CachePut:
         if results:
             successes = torch.tensor(results, dtype=torch.int, device="cpu")
             cache._all_reduce_attn_groups(successes, minimum)
-            if self.pp_prefixes is not None:
-                torch.distributed.all_reduce(
-                    successes, op=minimum, group=cache.pp_group
-                )
             wrapper.commit_completed_offloads(
                 [bool(result) for result in successes[:offload_count].tolist()]
             )
@@ -198,10 +114,13 @@ def bind(cache, worker, linker):
     cache._ucm_layerwise_put = cache_put
     cache.check_hicache_events = cache_put.check_events
     layer_start = 0
-    if cache_put.lookup_local is not None:
+    if getattr(cache, "pp_size", 1) > 1:
         layer_start = pool.start_layer
-        linker.lookup = cache_put.lookup
-        _install_pp_hook()
+        linker.lookup = _miss_pp_prefix
+        logger.warning(
+            "UCM layerwise saver: external cache reads disabled with PP; "
+            "cross-stage prefix agreement is unavailable"
+        )
     protected_size = cache.protected_size
     # The tree no longer counts pages it has returned to the allocator.
     cache.protected_size = lambda: protected_size() + linker.deferred_source_tokens()
@@ -242,50 +161,10 @@ def bind(cache, worker, linker):
     )
 
 
-def _install_pp_hook():
-    from sglang.srt.managers.scheduler import Scheduler
-
-    schedule = Scheduler.get_next_batch_to_run
-    if getattr(schedule, "_ucm_pp_prefix", False):
-        return
-    exchange_outputs = (
-        Scheduler._pp_commit_send_output_work_and_preprocess_output_tensors
-    )
-
-    @wraps(schedule)
-    def get_next_batch_to_run(self, *args, **kwargs):
-        cache_put = getattr(self.tree_cache, "_ucm_layerwise_put", None)
-        if cache_put is None or cache_put.lookup_local is None:
-            return schedule(self, *args, **kwargs)
-        if self.pp_outputs is not None and not self.pp_group.is_last_rank:
-            # The next stage can still be waiting for this result from the
-            # previous slot. Post its relay before the PP rendezvous.
-            cache_put.pp_forwarded_output_work = self._pp_send_dict_to_next_stage(
-                self.pp_outputs.tensors, async_send=True, msg_type="output"
-            )
-            self.pp_outputs = None
-        cache_put.pp_prefixes = cache_put.probe_pp_prefixes(self.waiting_queue)
-        try:
-            return schedule(self, *args, **kwargs)
-        finally:
-            cache_put.pp_prefixes = None
-
-    @wraps(exchange_outputs)
-    def exchange_pp_outputs(self, *args, **kwargs):
-        result = exchange_outputs(self, *args, **kwargs)
-        cache_put = getattr(self.tree_cache, "_ucm_layerwise_put", None)
-        if cache_put is not None and cache_put.pp_forwarded_output_work:
-            # Hand the relayed result back to SGLang's send queue after it
-            # commits the previous slot, so it waits at the original boundary.
-            self.send_output_work.extend(cache_put.pp_forwarded_output_work)
-            cache_put.pp_forwarded_output_work.clear()
-        return result
-
-    get_next_batch_to_run._ucm_pp_prefix = True
-    Scheduler.get_next_batch_to_run = get_next_batch_to_run
-    Scheduler._pp_commit_send_output_work_and_preprocess_output_tensors = (
-        exchange_pp_outputs
-    )
+def _miss_pp_prefix(rid, transfers, *, resume=True):
+    # A stage-local hit cannot determine a common prefix across PP stages.
+    # Blocking for the other stages here can stall SGLang's output exchange.
+    return []
 
 
 def _patch_scheduler(scheduler, worker_cls):
