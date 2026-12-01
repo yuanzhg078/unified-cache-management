@@ -1,49 +1,66 @@
 # SGLang UCM Linker 接入 DSA Cache Layer Split
 
-## 1. 范围与首版选择
+## 1. 支持范围与部署
 
-在 SGLang DSA 的 Mooncake PD prefill、interleave CP、PP=1 路径上，UCM 通过现有 dynamic linker 将每个 CP rank 持有的 MLA KV 和 Indexer 写入 ASU，并按层读回。运行时以设备池的 `layer_shard_enabled` 和实际持有范围选择布局。CP=1 使用完整副本路径。Mooncake 负责 prefill 到 decode 的 PD 传输，AsuStore 负责外部前缀缓存读写。
+在 Mooncake PD prefill 中，SGLang 按 CP rank 拆分 DSA 的 MLA KV 和 Indexer 常驻层。UCM 通过动态 Linker 将各 rank 的持有层写入 ASU，并在前缀命中时按层读回。ASU 负责外部前缀缓存，Mooncake 负责 prefill 到 decode 的 KV 传输。
 
-**同一逻辑页使用一个 ASU key，所有 CP rank 共写一个全层对象。** 拆层时每个 rank 只访问自己持有的层。完整副本模式使用相同的对象，可以和拆层模式互相复用缓存。两种模式需要使用同一 ASU 节点和 namespace，以及相同的模型、页大小和片段布局。方案覆盖 eager prefill、普通 PUT、逐层 PUT、EXISTS 和逐层 GET，要求各层都有 KV 和 Indexer 且片段长度固定。带 MTP draft buffer 的布局需要单独定义层归属和远端格式。
+**同一逻辑页使用一个 ASU key，所有 CP rank 共写一个全层对象。** 每个 rank 用本地地址行定位显存，用全局模型层号定位对象里的 shard。满足同一共享布局的完整副本也可读写该对象。第 2 节给出 key 和偏移的具体算法。
 
-UCM 沿用 SGLang 的层归属、设备缓存与广播时序，并采用原生 KvClient 的全局 offset 布局。Adapter 用本地地址行定位显存，用模型层号定位 ASU 对象里的 shard。`sglang_asu_mix.sh` 使用 `--disaggregation-mode null`，可用于完整副本回归。拆层验收使用 Mooncake PD prefill 和包含 layer split pool 的 SGLang 构建。 [参考设计](../../1_sglang/sglang_zy/sglang/kv_client_dsa_cache_layer_split_design.md) · [混部脚本](examples/sglang_asu_mix.sh) · [单机 PD 脚本](examples/sglang_asu_pd_single_node.sh)
+### 1.1 启用条件
 
-使用独立脚本启动拆层 prefill worker。
+| 环节 | 当前实现 |
+| --- | --- |
+| SGLang 部署 | 使用提供 LayerSplit 设备池的 SGLang 构建，走 Mooncake PD prefill、`interleave` CP 和 eager prefill |
+| UCM 设备池 | 由 `layer_shard_enabled` 选择路径。要求 `PP=1`、`pool.start_layer=0`、attention TP=1，CP 坐标与设备池的 shard 坐标一致。持有层使用固定布局的 KV 和 Indexer，并要求 `mtp_draft_device_pools` 为空 |
+| ASU | 使用内置 `UcmPipelineStore` 的 `ASU` pipeline 和一个执行实际 I/O 的专用 Fake ASU 节点。样例在 `asu_ids` 中只配置一个节点，关闭 `asu_fake_backend_complete_immediately`，使用本地 fake 路径 |
+| 完整副本互读 | 同样要求 PP=1、attention TP=1、统一的 KV 与 Indexer 布局和专用 Fake ASU。两边使用相同的模型路径、页大小、片段布局、ASU 节点、namespace 和 fake 目录 |
+
+普通 DSA 混部的 PP 支持见 [逐层 PUT 设计](docs/source/developer-guide/sglang_ucm_layerwise_put_design.md)。拆层仍按上表的 PP=1 布局运行。 [Linker 初始化](ucm/integration/sglang/ucm_direct_linker.py#L141) · [共享页选择](ucm/integration/sglang/ucm_direct_linker.py#L339) · [Fake ASU 配置检查](ucm/integration/sglang/ucm_direct_store_adapter.py#L155)
+
+### 1.2 启动方式
+
+在仓库根目录启动单机 PD。默认开启拆层，按各自的 GPU 配置启动 Prefill、Decode 和 Router。
+
+```bash
+bash examples/sglang_asu_pd_single_node.sh start
+bash examples/sglang_asu_pd_single_node.sh status
+bash examples/sglang_asu_pd_single_node.sh smoke
+```
+
+独立部署 Prefill 时，使用专用脚本显式开启拆层。
 
 ```bash
 UCM_DSA_CACHE_LAYER_SPLIT=1 bash examples/sglang_asu_pd_prefill.sh
 ```
 
-脚本在拆层模式下使用 `--disaggregation-mode prefill`、`--disaggregation-transfer-backend mooncake`、`--enable-dsa-cache-layer-split` 和 `--disable-prefill-cuda-graph`。可通过 `PYTHON_BIN` 指定安装了拆层 SGLang 的 Python。端到端生成还需要独立的 PD decode worker 和 router。首版使用示例 YAML 中的单节点 fake ASU，运行前需重新构建 UCM 原生库。
+Prefill 脚本固定传入 `--disaggregation-mode prefill` 和 `--disaggregation-transfer-backend mooncake`。开启拆层时再传 `--enable-dsa-cache-layer-split` 和 `--disable-prefill-cuda-graph`。`PYTHON_BIN` 用于选定 SGLang 环境，`UCM_CONFIG_FILE` 用于选定 Store YAML。独立运行 Prefill 时，端到端生成还需要单独启动 Decode 和 Router。 [单机 PD 脚本](examples/sglang_asu_pd_single_node.sh) · [Prefill 脚本](examples/sglang_asu_pd_prefill.sh) · [ASU 示例 YAML](examples/ucm_asu.yaml)
 
-混部模式可验证完整副本下的 UCM PUT、EXISTS 和 GET。真实拆层需要验证 HBM 层归属、owner 读取和 CP 广播。参考 SGLang 分支会在 `null` 或 `decode` 模式下拒绝开启拆层。Prefill 与 decode 可以部署在同一台机器的独立 worker 上。Mooncake 处理两类 worker 之间的 KV 传输，ASU 仍用于外部前缀缓存。 [SGLang 拆层参数校验](../../1_sglang/sglang_zy/sglang/python/sglang/srt/arg_groups/model_hook.py#L267)
+完整副本对照可用 `UCM_DSA_CACHE_LAYER_SPLIT=0` 启动单机 PD，也可用 `sglang_asu_mix.sh` 验证混部读写。两套脚本默认模型路径不同，做跨模式互读时应显式传相同的 `MODEL_PATH`，并满足第 1.1 节的共享布局条件。 [混部脚本](examples/sglang_asu_mix.sh)
 
 ## 2. 从模型层到 ASU 对象
 
-「新增」列描述拆层接入需要补齐的能力。具体函数名以实现为准。
-
-| 模块 | 复用 | 改造现有逻辑 | 新增 |
-| --- | --- | --- | --- |
-| SGLang DSA 设备池 | `LayerSplitDSATokenToKVPool`、`get_layer_shard_range()` 和 `DevicePoolEntry` 的地址计算 | `_build_dsa_device_pool_group()` 按持有范围选取 KV、Indexer 常驻 buffer，再组装 Entry | 拆层布局的模型层号到紧凑 buffer 下标映射 |
-| UCM Linker | `UcmDirectLinker`、`UcmLayerWiseLinker`、bundle 分组、逐层 saver 和批次回执 | 普通 PUT 和逐层 PUT 使用本地 bundle。逐层 GET 按本地层提交，并按模型层号通知 counter | 按持有范围确定本地 IO 层清单。空分片按无 IO 成功参与批次收尾 |
-| UCM Adapter | `register_device_pools()` 注册本地地址。普通和逐层 IO 复用 Store 接口 | 共享 block ID 由模型、PP、全层布局和逻辑页 key 生成 | 本地地址行与远端 shard 分别映射。共享对象的 shard 下标取模型层号 |
-| AsuStore | `RegisterKVCaches()` 注册本地常驻显存。`BuildSglangL1TensorOffsets()` 按 shard 下标和对象层数算偏移 | Store 使用全层对象大小。每个 rank 的提交仍只包含本地地址 | Fake ASU 按全局偏移直接写共享对象 |
-| SGLang 前向和缓存树 | DSA owner 广播、`UnifiedCacheLinkerWrapper` 和现有 attention CP、TP 汇总 | 将逐层等待放到 owner 读广播源之前，按批次结束回收 counter | 外部恢复批次切换时清理广播临时副本。GET 失败时经独立故障通道退出 CP 前向 |
+| 模块 | 拆层职责 |
+| --- | --- |
+| SGLang DSA 设备池 | `LayerSplitDSATokenToKVPool` 决定持有范围。UCM 的 `build_device_pool_group()` 选取持有层的 KV 和 Indexer buffer，生成紧凑地址映射 |
+| UCM Linker | 从 `_owned_layers` 构造本地 bundle。普通与逐层 PUT、逐层 GET 只处理持有层。空分片保留批次和 ACK 顺序 |
+| UCM Adapter | `register_device_pools()` 注册本地地址。`shards_by_layer` 定位本地行，`shard_indexes` 提供远端模型层号，block ID 使用全层组名 |
+| AsuStore | 注册本地常驻显存，按 `sglang_l1`、全层对象大小和 `shardIndex` 计算远端字节区间 |
+| 前向和缓存树 | owner 调用广播前等待持有层，退出前向时回收 GET 消费记录。Wrapper 沿用 attention CP、TP 汇总 |
 
 设备池的 `num_layers` 仍表示模型访问 counter 的层数。Entry 的 `layer_mapping` 则记录模型层号到紧凑 buffer 下标的关系。输入 SGLang pool 用零行占位保留模型层索引，组装 Entry 前必须按持有范围裁剪。这样 `buffer_meta` 的行数、行步长和页大小都从实际分配的 tensor 得出。KV 和 Indexer 同层归属，在 Adapter 中合为一个 Store group，地址列沿用 `[Indexer, KV]`。MR 注册沿用 Adapter 到 AsuStore 的链路，覆盖两池实际引用的显存区间。广播临时区由 SGLang pool 持有。
 
-层分配沿用 SGLang 的 `get_layer_shard_range()`，支持非整除情况。若允许某 rank 分到零层，初始化、lookup、load 和 offload 仍保留共同的调度次序。该 rank 跳过 Store 创建、注册和 IO，查询返回全部候选边界，保存和加载以无 IO 成功参加批次汇总。该路径需要显式接入，因为当前 Entry 构造要求至少一个 buffer。
+层分配沿用 SGLang pool 的 `_owned_local_layer_range()`，包含无法整除的情况。持有层为空时，`build_device_pool_group()` 返回空 Entry 集合，Linker 保留调度次序并跳过 Store I/O。查询返回全部候选边界，作为跨 rank 取交集的中性结果。GET 和普通 PUT 沿用空任务的完成流程，逐层保存按空的预期层集合结算。
 
-[设备池组装](../../1_sglang/sglang_zy/sglang/python/sglang/srt/mem_cache/hybrid_cache/linker_pool_assembler.py#L378) · [UCM bundle](ucm/integration/sglang/ucm_direct_linker.py#L346) · [Adapter 设备池注册](ucm/integration/sglang/ucm_direct_store_adapter.py#L251) · [Adapter shard 映射](ucm/integration/sglang/ucm_direct_store_adapter.py#L654) · [ASU MR 注册](ucm/store/asu/cc/asu_store.cc#L445)
+[设备池组装](ucm/integration/sglang/dsa_layer_split.py#L12) · [UCM bundle](ucm/integration/sglang/ucm_direct_linker.py#L414) · [Adapter 设备池注册](ucm/integration/sglang/ucm_direct_store_adapter.py#L277) · [Adapter shard 映射](ucm/integration/sglang/ucm_direct_store_adapter.py#L772)
 
 ### 2.1 共享 key、本地显存地址和远端字节偏移
 
 #### 共享 key 如何生成
 
-Adapter 沿用模型标识、rank 前缀、Store group 和逻辑页 key 的编码结构。前缀保留 PP rank，非 TP 副本池补上 TP rank。CP rank 用于分配本地 IO。拆层时，本地 `store_group` 仍按持有层数生成，Adapter 计算 block ID 时按模型总层数重建组名，与完整副本的组名一致。
+共享布局的 block ID 由模型路径、`pp0`、全层组名和逻辑页 key 生成。CP rank 决定本地 I/O 归属。拆层时，本地 `store_group` 仍按持有层数生成，Adapter 计算 block ID 时按模型总层数重建组名，与完整副本的组名一致。
 
 ```text
-身份前缀 = <模型标识>_pp<pp_rank>[_tp<tp_rank>]
+身份前缀 = <模型路径规范化前缀>-<模型路径 SHA256 前 16 位 hex>_pp0
 组名     = <池名>_<每层片段总字节数>x<层数>
 block_id = MD5(UTF-8(身份前缀 + "|" + 组名 + "|" + 逻辑页 key)) 的 16 字节结果
 ASU key  = BlockIdHasher(block_id) 的 8 字节结果
@@ -51,7 +68,7 @@ ASU key  = BlockIdHasher(block_id) 的 8 字节结果
 
 以 78 层、CP=4 为例，本地组名可以是 `kv_82176x20` 或 `kv_82176x19`，算 key 时统一用 `kv_82176x78`。完整副本直接用自己的 `kv_82176x78`。组名记录每层总字节数和层数。共用 ASU namespace 时，页大小、dtype 和 KV／Indexer 各自的字节数也要一致。旧编码写入的缓存需要重新填充。
 
-AsuStore 直接哈希 `block_id`。`sglang_l1` 决定远端字节偏移。模型标识由模型路径生成。直接运行 `sglang_asu_mix.sh` 时默认模型路径是 `/home/models/GLM-5-FP8`。单机 PD 脚本启动 Prefill 时默认传入 `/home/models/GLM-5.2-W4AFP8`。对照两种模式的缓存时，给两个脚本传入相同的 `MODEL_PATH`，并使用相同的逻辑页、缓存布局和 ASU 节点、namespace、目录。 [身份前缀](ucm/integration/sglang/ucm_direct_store_adapter.py#L353) · [block ID](ucm/integration/sglang/ucm_direct_store_adapter.py#L583) · [ASU key](ucm/store/asu/cc/asu_store.cc#L90) · [mix 脚本](examples/sglang_asu_mix.sh#L6) · [单机 PD 脚本](examples/sglang_asu_pd_single_node.sh#L32)
+AsuStore 直接哈希 `block_id`，并按 `sglang_l1` 计算字节偏移。对照日志时，先对齐 `page_key`，再确认各 CP rank 的 `block_id` 一致。脚本默认模型路径分别是混部的 `/home/models/GLM-5-FP8` 和单机 PD 的 `/home/models/GLM-5.2-W4AFP8`。模型路径不同会产生不同的 block ID。 [身份前缀](ucm/integration/sglang/ucm_direct_store_adapter.py#L353) · [Block ID](ucm/integration/sglang/ucm_direct_store_adapter.py#L590) · [ASU key](ucm/store/asu/cc/asu_store.cc#L90)
 
 #### 本地地址与远端偏移如何对应
 
@@ -74,7 +91,7 @@ AsuStore 直接哈希 `block_id`。`sglang_l1` 决定远端字节偏移。模型
 
 CP1 读写第 `39` 层时，本地端从地址表第 `0` 行取显存指针，远端用 `shardIndex=39` 计算 KV 偏移 `2875392` 和 Indexer 偏移 `6090240`。完整副本模式下，本地地址表包含所有层，第 `39` 层的地址在第 `39` 行，远端两个字节偏移相同。
 
-每个 rank 都给 ASU 配置相同的 `block_size = 78 × 82176 = 6409728` 字节。AsuStore 根据对齐步长计算 `6429696` 字节的远端布局容量，每次 IO 使用片段的实际字节数。 [本地地址生成](ucm/integration/sglang/ucm_direct_linker.py#L632) · [远端 shard 下标](ucm/integration/sglang/ucm_direct_store_adapter.py#L788) · [远端偏移计算](ucm/store/asu/cc/asu_store.cc#L839) · [本地地址与远端偏移写入描述符](ucm/store/asu/cc/asu_store.cc#L957)
+每个写入 rank 都给 ASU 配置相同的原始 `block_size`，即 `78 × 82,176 = 6,409,728` 字节。AsuStore 根据对齐步长计算 `6,429,696` 字节的远端布局容量，每次 I/O 使用片段的实际字节数。 [本地地址生成](ucm/integration/sglang/ucm_direct_linker.py#L587) · [远端 shard 下标](ucm/integration/sglang/ucm_direct_store_adapter.py#L795) · [远端偏移计算](ucm/store/asu/cc/asu_store.cc#L839) · [读写描述符](ucm/store/asu/cc/asu_store.cc#L957)
 
 ### 2.2 远端对象布局示例
 
@@ -192,7 +209,7 @@ sequenceDiagram
 
 CP0 走相同流程，从 CP0 的本地显存读取模型层 `0–38`，写到共享对象 `A` 里对应的远端字节偏移。只有写入 owner 为实际写入常驻 buffer 的本地层排队。某层的 Wait 可以与下一层前向及提交重叠。前向和本地全部预期层都成功后，该 rank 的批次回执才成功。
 
-树侧调用 `offload()` 时，对已经登记逐层保存的页按页 key 查找回执，并将 `_NodeAck` 放进卸载队列。ACK 可以先于回执完成到达。卸载线程保留待确认项，按接纳顺序发布结果。Wrapper 汇总 ACK 后更新节点并解锁。源页 pin 在保存回执跨 rank 确认且 IO 已结束后释放。 [UCM 逐层 PUT 设计](docs/source/developer-guide/sglang_ucm_layerwise_put_design.md) · [逐层提交和等待](ucm/integration/sglang/ucm_direct_linker.py#L1320) · [树侧 ACK 入队](ucm/integration/sglang/ucm_direct_linker.py#L1398)
+树侧调用 `offload()` 时，以页 key 和物理页 ID 查找回执。节点的所有页均匹配时，`_NodeAck` 可以先于回执完成入队。卸载线程按接纳顺序发布结果，Wrapper 汇总后更新节点并解锁。源页 pin 则在各 rank 的批次共同完成后释放。节点部分匹配时的处理见逐层 PUT 设计。 [UCM 逐层 PUT 设计](docs/source/developer-guide/sglang_ucm_layerwise_put_design.md) · [逐层提交和等待](ucm/integration/sglang/ucm_direct_linker.py#L1486) · [树侧 ACK 入队](ucm/integration/sglang/ucm_direct_linker.py#L1575)
 
 ### 3.3 EXISTS
 
@@ -231,7 +248,7 @@ sequenceDiagram
     end
 ```
 
-收到查询结果后，SGLang 取共同的可恢复前缀。Fake ASU 按文件是否存在返回结果。比如 CP0 已经创建 `A`，CP1 的层还在写，两个 rank 都可能查到命中。 [SGLang 命中边界汇总](../../1_sglang/sglang_zy/sglang/python/sglang/srt/mem_cache/unified_cache/unified_cache_linker.py#L433)
+收到查询结果后，SGLang 的 `UnifiedCacheLinkerWrapper` 取共同的可恢复前缀。Fake ASU 按文件是否存在返回结果。比如 CP0 已经创建 `A`，CP1 的层还在写，两个 rank 都可能查到命中。 [Adapter 前缀查询](ucm/integration/sglang/ucm_direct_store_adapter.py#L620)
 
 ### 3.4 Fake ASU 文件读写
 
@@ -239,7 +256,7 @@ sequenceDiagram
 
 文件一经创建，EXISTS 就可能返回命中。PUT 和查询并发时，GET 可能读到还没写入、读回为零的区间。使用 Fake ASU 验证跨模式读回时，先等所有 rank 的 PUT 完成。真实 ASU 接入需要验证多写入者、整页可见性和片段长度支持。
 
-[ASU 提交与等待](ucm/store/asu/cc/asu_store.cc#L544) · [ASU 查询](ucm/store/asu/cc/asu_store.cc#L909) · [KvClient 接口](kv_semantics/include/kv_client.h#L38) · [fake 读写和 EXISTS](kv_semantics/src/trans_provider/fake/fake_trans_provider.cc#L386)
+[ASU 提交与等待](ucm/store/asu/cc/asu_store.cc#L531) · [ASU 前缀查询](ucm/store/asu/cc/asu_store.cc#L371) · [KvClient 接口](kv_semantics/include/kv_client.h#L38) · [Fake ASU 读写和 EXISTS](kv_semantics/src/trans_provider/fake/fake_trans_provider.cc#L386)
 
 ## 4. 逐层 GET 与 CP 广播
 
@@ -253,7 +270,7 @@ sequenceDiagram
     participant W as 缓存树和 Wrapper
     participant A as 设备页分配器
     participant L as UcmDirectLinker
-    participant C as LayerWiseLoadCounter
+    participant C as DsaLayerSplitLoadCounter
     participant Q as _load_queue
 
     loop 本轮每个外部命中请求
@@ -276,7 +293,7 @@ sequenceDiagram
     S->>S: 设置 batch.hicache_consumer_index
 ```
 
-Linker 的 `_pending_loads` 保存 IO 参数，Wrapper 的 `pending_loads` 保存节点解锁信息。入队事件用于等待目标索引等前序准备工作。模型通过逐层 Future 等待数据真正可用。 [Wrapper 加载准备](../../1_sglang/sglang_zy/sglang/python/sglang/srt/mem_cache/unified_cache/unified_cache_linker.py#L476) · [UCM 加载批次](ucm/integration/sglang/ucm_direct_linker.py#L783)
+Linker 的 `_pending_loads` 保存 I/O 参数，Wrapper 的 `pending_loads` 保存节点解锁信息。入队事件用于等待目标索引等前序准备工作。`DsaLayerSplitLoadCounter` 建批时预先完成非持有层的 Future，前向只等待本 rank 的持有层。 [UCM 加载批次](ucm/integration/sglang/ucm_direct_linker.py#L860) · [拆层 counter](ucm/integration/sglang/dsa_layer_split.py#L43)
 
 ### 4.2 本地 GET 与 owner 广播并行
 
@@ -286,7 +303,7 @@ Linker 的 `_pending_loads` 保存 IO 参数，Wrapper 的 `pending_loads` 保�
 sequenceDiagram
     participant L as CP1 加载线程和 Adapter
     participant A as CP1 AsuStore 和 KvClient
-    participant C as CP1 LayerWiseLoadCounter
+    participant C as CP1 DsaLayerSplitLoadCounter
     participant P1 as CP1 TP worker 和 DSA pool
     participant P0 as CP0 DSA pool
 
@@ -324,7 +341,7 @@ sequenceDiagram
 
 后台按层号收结果。如果层 `40` 的 IO 比层 `39` 先完成，后台仍先消费层 `39` 的任务结果，再收层 `40` 的结果并标记其 Future。每层标记就绪时，其他持有层的 GET 可以继续执行。
 
-#### 非 owner 的 `wait_until()` 为什么直接返回
+#### 非 owner 如何消费该层
 
 SGLang 原生的 KV 和 Indexer getter 调用 `wait_until(layer_id - start_layer)`。UCM 提供的 `DsaLayerSplitLoadCounter` 在查本批 Future 之前先判断层归属。
 
@@ -335,7 +352,7 @@ if threshold not in self.owned_layers:
 
 以实测的 **78 层、CP=4** 为例，CP1 持有层 `20–39`，CP2 持有层 `40–58`。如果 CP1 先需要层 `40`，它的 `wait_until(40)` 直接返回，随后用自己的临时 buffer 参加 SGLang 原生广播。CP2 是层 `40` 的 owner，它的 `wait_until(40)` 会等本地 GET 的 Future。Future 就绪后，CP2 才能从常驻 HBM 取数据作为广播源。
 
-UCM 的直接返回只跳过本地 GET 等待。CP1 仍要等 SGLang 广播数据就绪，才能在 attention 中使用层 `40` 的缓存。 [UCM counter](ucm/integration/sglang/dsa_layer_split.py#L73) · [UCM 广播前的等待](ucm/integration/sglang/dsa_layer_split.py#L50) · [SGLang 原生广播](../../1_sglang/sglang_ori/sglang/python/sglang/srt/mem_cache/dsa_cache_layer_split.py#L271)
+CP1 使用的是 CP2 发出的广播数据，按 SGLang 的 collective 顺序等待临时 buffer 就绪。UCM 在 `_broadcast_tensor_from_owner()` 前补上持有层就绪检查，覆盖通过该入口发起的提前广播。 [UCM 广播前等待](ucm/integration/sglang/dsa_layer_split.py#L49) · [UCM 持有层等待](ucm/integration/sglang/dsa_layer_split.py#L74)
 
 #### 常驻 buffer 与广播临时 buffer
 
@@ -346,50 +363,67 @@ UCM 的直接返回只跳过本地 GET 等待。CP1 仍要等 SGLang 广播数�
 | CP1，层 `40` 的 owner | 将 KV 和 Indexer 分别写入层 `40` 的常驻 HBM buffer | 从常驻 buffer 拷到各自的临时区，再从临时区发送 |
 | CP0 | 只为自己持有的层提交 ASU GET | 用自己的 KV 和 Indexer 临时区接收层 `40` |
 
-进入含外部恢复的批次时，各 rank 一起处理上批的异步广播并失效 KV、Indexer 临时副本。当前未开拆层的 mix 脚本在各 rank 持有完整常驻副本，前向从本地读。
+选中新的外部 GET 批次时，`set_consumer()` 先收尾上次尚未结束的 KV 广播，再清除 KV 和 Indexer 临时副本记录的层号。下一次广播按当前批次重取数据。
 
-本地持有层全部加载完毕后，Linker 上报本 rank 的加载完成。Wrapper 按跨 rank 共同完成的批次消费 rid 并解锁。counter 在前向消费结束或取消时显式回收，较早完成本地 IO 的 rank 同样要收到批次收尾。若保留全层 Future 数组，建批时把非持有层标记为无本地 IO，避免显式 `finish()` 等待这些层。
+#### 前向退出与 counter 回收
 
-[UCM 加载线程](ucm/integration/sglang/ucm_direct_linker.py#L806) · [兼容 counter](ucm/integration/sglang/patch/v0520/layerwise_load_counter.py#L49) · [SGLang 广播源](../../1_sglang/sglang_zy/sglang/python/sglang/srt/mem_cache/dsa_cache_layer_split.py#L271) · [SGLang 提前广播](../../1_sglang/sglang_zy/sglang/python/sglang/srt/mem_cache/dsa_cache_layer_split.py#L460)
+| 事件 | 当前处理 |
+| --- | --- |
+| 缓存工厂初始化 | 先把 GET counter 注册到设备池和 TP worker，再安装逐层 PUT hooks，最后由拆层专用 `bind_worker()` 包装 `forward_batch_generation()` |
+| 前向读取本 rank 最后一层 | `wait_until()` 只等待这一层的 Future。本 rank 后续仍要参加其他层的 CP 广播，消费记录保留到前向退出 |
+| 正常或异常退出前向 | 外层 `finally` 调用 `release_consumer()`。如果 Future 已全部结束，直接移除该批记录，否则登记为待回收 |
+| 后台 GET 收尾 | `load_finished()` 清理已退出前向、待回收的记录。成功加载按 Wrapper 的共同完成顺序消费并解锁，节点与 slots 的保护由加载结果生命周期管理 |
+
+[前向退出包装](ucm/integration/sglang/dsa_layer_split.py#L103) · [counter 回收](ucm/integration/sglang/dsa_layer_split.py#L81) · [UCM 加载线程](ucm/integration/sglang/ucm_direct_linker.py#L883)
 
 ### 4.3 GET 失败与跨 rank 收尾
 
-例如 CP1 加载第 `39` 层失败时，CP0 可能已进入该层的广播。当前 `_load_worker()` 将失败通知放在排空后。拆层接入时，发现失败就要唤醒本地等待者，并通过独立于当前 collective 的 SGLang worker 故障路径触发 CP 通信终止或 worker 组退出。
+例如 CP1 加载第 `39` 层失败时，CP0 可能已经进入该层的广播。拆层加载线程首次发现提交或等待失败时，先给本批尚未完成的本地 Future 设置异常，再向父进程发送 `SIGQUIT`，触发 SGLang worker 组的故障退出。这个信号独立于当前 CP collective。加载线程同时通过 `finally` 尝试排空已提交的 GET 任务。
 
 ```mermaid
 sequenceDiagram
     participant L as CP1 加载线程
-    participant C as CP1 LayerWiseLoadCounter
-    participant G as SGLang worker 故障通道
+    participant C as CP1 DsaLayerSplitLoadCounter
+    participant G as SGLang 父进程
     participant P as CP0 和 CP1 前向
-    participant W as SGLang 缓存树
 
     Note over P: CP0 可能已进入模型层 39 的广播
     L->>C: fail(counter_index, error)
     C-->>P: CP1 等待本层的 Future 收到异常
     par 退出当前 CP 前向
-        L->>G: 报告该批 GET 失败
-        G-->>P: 中止通信或触发 worker 组退出
+        L->>G: 发送 SIGQUIT
+        G-->>P: 触发 worker 组退出
     and 收尾已提交的 IO
         L->>L: 排空已提交的 GET，确认目标显存可安全回收
     end
-    L-->>W: 将已排空的批次交给故障清理
-    W->>W: 清除失败映射，解除节点保护并释放 slots
 ```
 
-图中展示进程内清理路径。使用终止 worker 组的路径时，由进程退出及重启完成状态回收。目标 SGLang 构建的故障通道需要接通后做故障注入验证。
+拆层失败批次走 worker 组退出，缓存树及设备资源随进程生命周期回收。多卡故障注入需要确认对侧已进入广播时，父进程信号能触发整个 worker 组退出。
 
-ASU `Wait()` 返回的错误统一计为失败，包括超时。GET 按本节的加载失败路径处理，普通 PUT 和逐层 PUT 各自按保存失败收尾。 [KvClient Wait 接口](kv_semantics/include/kv_client.h#L59)
+ASU `Wait()` 返回的错误统一计为失败，包括超时。GET 按本节的故障通道处理，普通 PUT 和逐层 PUT 按节点或批次的失败回执收尾。 [拆层失败通道](ucm/integration/sglang/ucm_direct_linker.py#L1041) · [KvClient Wait 接口](kv_semantics/include/kv_client.h#L59)
 
-## 5. 实现与验收
+## 5. 验收与日志
 
-| 顺序 | 实现 | 验收 |
+### 5.1 验收步骤
+
+单机 PD 的 `smoke` 通过 Router 发送两次相同请求，在第二次之前调用 Prefill worker 的 `/flush_cache`。观察第二次的 `cached_tokens`，再用 Prefill 日志确认恢复来源。构造冷请求时使用尚未写入的长前缀，Fake ASU 文件会跨进程保留。跨模式互读前确认写端各 rank 的 PUT 都已完成。 [单机 PD smoke](examples/sglang_asu_pd_single_node.sh#L311)
+
+| 顺序 | 验证项 | 预期结果 |
 | --- | --- | --- |
-| 1 | 本地设备池和远端层号 | CP=2 时每个 rank 注册 39 层。CP1 模型层 39 使用本地地址行 0 和远端 shard 39。覆盖不能整除的层数和空分片 |
+| 1 | 本地设备池和远端层号 | 78 层、CP=2 时每个 rank 注册 39 层。CP1 模型层 39 使用本地地址行 0 和远端 shard 39。覆盖不能整除的层数和空分片 |
 | 2 | 共享 key 与分段写入 | 验证 CP0、CP1 和兼容的完整副本使用相同 key。各 rank 写入不同偏移后，检查同一个文件中各自写入的字节 |
 | 3 | 普通 PUT、lookup 和逐层 GET | 验证普通和逐层 PUT 使用相同远端下标，GET 只为本地层发 IO。所有 rank 写完后，开关拆层并逐层比对读回的 KV 和 Indexer。延迟 owner GET 覆盖普通访问、KV 提前广播和临时副本切换 |
-| 4 | 逐层 PUT、异常与生命周期 | 延迟某个本地 Wait，后续层仍能提交。注入广播对侧已进入时的 GET 失败，验证先发出 CP 退出信号，排空后才释放资源。覆盖 reset/close、异步任务收尾和 CP=1 回归 |
+| 4 | 逐层 PUT、异常与生命周期 | 延迟某个本地 `Wait()`，后续层仍能提交。对侧进入广播后注入 GET 失败，验证先报告本地 Future 并通知父进程，再排空已提交任务。覆盖 reset/close、前向退出回收和完整副本回归 |
 
-同一份用例先在 fake 环境验证描述符和数据，再在目标 ASU provider 与 Mooncake PD prefill 环境验证可见性、对齐和前向。现阶段依据当前本地源码核对，目标 provider 的发布契约及多卡故障退出仍待实测。
+### 5.2 日志判读
 
-[ASU 单测](ucm/store/test/case/asu/asu_store_test.cc) · [UCM GET worker 单测](test/test_sglang_load_workers.py) · [UCM 逐层 PUT 单测](test/test_sglang_layerwise_put.py)
+| 日志 | 核对内容 |
+| --- | --- |
+| `UCM DSA layer split` | 检查每个 CP rank 的 `owned_layers` 和层范围 |
+| `[CacheKey] shared_dsa` | 每个 Adapter 对 `put` 和 `get` 各抽样一次，最多打印前三个页 key 与 block ID。按相同 `page_key` 比较 PUT、GET 和不同 CP rank 的 `block_id` |
+| `[CacheIO]` | 拆层的 `ordinary_put`、`layerwise_put`、`layerwise_get` 进入各自的等待路径时，首次打印 `completion=direct_wait`。逐层日志的 `layer` 可用于比对本 rank 的持有层，成功与否仍看回执 |
+| `[CacheMatch]` | 请求级日志中的 `hit_external_tokens` 可用于与重发请求的 `cached_tokens` 对照。命中包装在 TP、attention CP 和 PP 坐标均为 0 的 rank 打印，逐层 I/O 仍按各 rank 的持有层发生 |
+
+当前共享布局的实现范围是专用 Fake ASU。真实 provider 的对象可见性契约和多卡故障退出需要在目标环境实测。
+
+[共享 key 日志](ucm/integration/sglang/ucm_direct_store_adapter.py#L841) · [缓存命中日志](ucm/integration/sglang/patch/cache_match_logging.py#L36) · [ASU 单测](ucm/store/test/case/asu/asu_store_test.cc) · [GET worker 单测](test/test_sglang_load_workers.py) · [逐层 PUT 单测](test/test_sglang_layerwise_put.py)

@@ -30,6 +30,7 @@ class _CachePut:
         self.linker = linker
         self.pp_prefixes = None
         self.lookup_local = linker.lookup if getattr(cache, "pp_size", 1) > 1 else None
+        self.pp_forwarded_output_work = []
 
     def probe_pp_prefixes(self, requests):
         from sglang.srt.mem_cache.hicache_storage import PoolName, PoolTransfer
@@ -247,20 +248,44 @@ def _install_pp_hook():
     schedule = Scheduler.get_next_batch_to_run
     if getattr(schedule, "_ucm_pp_prefix", False):
         return
+    exchange_outputs = (
+        Scheduler._pp_commit_send_output_work_and_preprocess_output_tensors
+    )
 
     @wraps(schedule)
     def get_next_batch_to_run(self, *args, **kwargs):
         cache_put = getattr(self.tree_cache, "_ucm_layerwise_put", None)
         if cache_put is None or cache_put.lookup_local is None:
             return schedule(self, *args, **kwargs)
+        if self.pp_outputs is not None and not self.pp_group.is_last_rank:
+            # The next stage can still be waiting for this result from the
+            # previous slot. Post its relay before the PP rendezvous.
+            cache_put.pp_forwarded_output_work = self._pp_send_dict_to_next_stage(
+                self.pp_outputs.tensors, async_send=True, msg_type="output"
+            )
+            self.pp_outputs = None
         cache_put.pp_prefixes = cache_put.probe_pp_prefixes(self.waiting_queue)
         try:
             return schedule(self, *args, **kwargs)
         finally:
             cache_put.pp_prefixes = None
 
+    @wraps(exchange_outputs)
+    def exchange_pp_outputs(self, *args, **kwargs):
+        result = exchange_outputs(self, *args, **kwargs)
+        cache_put = getattr(self.tree_cache, "_ucm_layerwise_put", None)
+        if cache_put is not None and cache_put.pp_forwarded_output_work:
+            # Hand the relayed result back to SGLang's send queue after it
+            # commits the previous slot, so it waits at the original boundary.
+            self.send_output_work.extend(cache_put.pp_forwarded_output_work)
+            cache_put.pp_forwarded_output_work.clear()
+        return result
+
     get_next_batch_to_run._ucm_pp_prefix = True
     Scheduler.get_next_batch_to_run = get_next_batch_to_run
+    Scheduler._pp_commit_send_output_work_and_preprocess_output_tensors = (
+        exchange_pp_outputs
+    )
 
 
 def _patch_scheduler(scheduler, worker_cls):
