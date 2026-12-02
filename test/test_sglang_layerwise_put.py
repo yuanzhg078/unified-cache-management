@@ -497,25 +497,17 @@ def test_prefill_graph_uses_setter_on_replay(monkeypatch):
     assert actions == [("indexer", 7), ("kv", 7)]
 
 
-@pytest.mark.parametrize("pp_size", [1, 2])
-def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
-    lookup = Mock(return_value=[1])
+def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog):
     linker = SimpleNamespace(
         saver=Mock(),
         _tp_rank=0,
         _save_owner=True,
-        lookup=lookup,
     )
     cache = SimpleNamespace(
-        pp_size=pp_size,
-        pp_rank=pp_size - 1,
         protected_size=lambda: 0,
         token_to_kv_pool_allocator=SimpleNamespace(_release_page_ids=Mock()),
     )
-    bind_pp = Mock()
-    monkeypatch.setattr(patch_module, "_bind_pp", bind_pp)
-    layer_start = 4 if pp_size > 1 else 0
-    pool = SimpleNamespace(set_mla_kv_buffer=Mock(), start_layer=layer_start)
+    pool = SimpleNamespace(set_mla_kv_buffer=Mock())
     runner = SimpleNamespace(token_to_kv_pool=pool)
     worker = SimpleNamespace(model_runner=runner)
 
@@ -531,16 +523,9 @@ def test_bind_accepts_eager_prefill_runner(monkeypatch, caplog, pp_size):
     assert worker._ucm_layerwise_saver is linker.saver
     assert "writer=True" in caplog.text
 
-    if pp_size > 1:
-        bind_pp.assert_called_once_with(cache, linker)
-    else:
-        bind_pp.assert_not_called()
-        assert linker.lookup("rid", []) == [1]
-        lookup.assert_called_once_with("rid", [])
-
     token = patch_module._active_saver.set(linker.saver)
     try:
-        pool.set_mla_kv_buffer(SimpleNamespace(layer_id=layer_start + 3))
+        pool.set_mla_kv_buffer(SimpleNamespace(layer_id=3))
     finally:
         patch_module._active_saver.reset(token)
     linker.saver.save_layer.assert_called_once_with(3)

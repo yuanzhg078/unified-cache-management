@@ -110,13 +110,8 @@ def bind(cache, worker, linker):
     release = allocator._release_page_ids
     _install_hooks()
 
-    cache_put = _CachePut(cache, linker)
-    cache._ucm_layerwise_put = cache_put
-    cache.check_hicache_events = cache_put.check_events
-    layer_start = 0
-    if getattr(cache, "pp_size", 1) > 1:
-        layer_start = pool.start_layer
-        _bind_pp(cache, linker)
+    cache._ucm_layerwise_put = _CachePut(cache, linker)
+    cache.check_hicache_events = cache._ucm_layerwise_put.check_events
     protected_size = cache.protected_size
     # The tree no longer counts pages it has returned to the allocator.
     cache.protected_size = lambda: protected_size() + linker.deferred_source_tokens()
@@ -129,7 +124,7 @@ def bind(cache, worker, linker):
             return result
         saver = _active_saver.get()
         if saver is not None:
-            saver.save_layer(layer.layer_id - layer_start)
+            saver.save_layer(layer.layer_id)
         return result
 
     pool.set_mla_kv_buffer = set_mla_kv_buffer
@@ -149,18 +144,10 @@ def bind(cache, worker, linker):
         torch.tensor(ids, dtype=torch.int64, device=allocator.device)
     )
     logger.info(
-        "UCM layerwise saver enabled: pp_rank=%d layer_start=%d tp_rank=%d writer=%s",
-        getattr(cache, "pp_rank", 0),
-        layer_start,
+        "UCM layerwise saver enabled: tp_rank=%d writer=%s",
         linker._tp_rank,
         linker._save_owner,
     )
-
-
-def _bind_pp(cache, linker):
-    from .pp_prefix import bind_pp
-
-    bind_pp(cache, linker)
 
 
 def _patch_scheduler(scheduler, worker_cls):

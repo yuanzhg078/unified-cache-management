@@ -358,11 +358,6 @@ class UcmDirectStoreAdapter:
             f"{model_slug}-{model_fingerprint}",
             f"pp{int(self._identity.get('pp_rank', 0))}",
         ]
-        if (layer_range := self._identity.get("pp_layer_range")) is not None:
-            start, count = layer_range
-            parts.append(f"ppsize{self._identity['pp_size']}_l{start}n{count}")
-            if not self._identity.get("rank_replicated", False):
-                parts.append(f"tpsize{self._identity['tp_size']}")
         if not self._identity.get("rank_replicated", False):
             parts.append(f"tp{int(self._identity.get('tp_rank', 0))}")
         return "_".join(parts)
@@ -395,8 +390,6 @@ class UcmDirectStoreAdapter:
             "attn_dp_rank": int(self._identity.get("attn_dp_rank", 0)),
             "rank_replicated": bool(self._identity.get("rank_replicated", False)),
         }
-        if "pp_layer_range" in self._identity:
-            identity["pp_layer_range"] = self._identity["pp_layer_range"]
         # Replicated TP ranks intentionally share one shm object.  Non-
         # replicated ranks require separate namespaces, matching _identity_suffix.
         if not identity["rank_replicated"]:

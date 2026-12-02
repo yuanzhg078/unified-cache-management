@@ -334,8 +334,6 @@ class UcmDirectLinker(UnifiedCacheLinker):
             "rank_replicated": self.pool_group.rank_replicated,
             "device_id": int(device_module.current_device()),
         }
-        if params.pp_size > 1:
-            identity["pp_layer_range"] = (self._kv_cache.start_layer, self.num_layers)
         layers = getattr(self, "_owned_layers", None)
         shared_dsa = (
             params.pp_size == 1
@@ -699,9 +697,7 @@ class UcmDirectLinker(UnifiedCacheLinker):
             ]
         return self.pool_group.resolve_transfers(transfers, **kwargs)
 
-    def lookup(
-        self, rid: str, transfers: list[PoolTransfer], *, resume: bool = True
-    ) -> list[int]:
+    def lookup(self, rid: str, transfers: list[PoolTransfer]) -> list[int]:
         expanded = self._expand(transfers)
         if not expanded:
             return []
@@ -731,7 +727,7 @@ class UcmDirectLinker(UnifiedCacheLinker):
             )
             for transfer in lookup_transfers
         )
-        previous = self._lookup_progress.get(rid) if resume else None
+        previous = self._lookup_progress.get(rid)
         resume_from_pages = 0
         if (
             previous is not None
@@ -761,13 +757,12 @@ class UcmDirectLinker(UnifiedCacheLinker):
                 len(page_keys) * self.page_size,
             )
             raise
-        if resume:
-            self._lookup_progress[rid] = _LookupProgress(
-                tuple(page_keys), transfer_keys, result[-1] if result else 0
-            )
-            self._lookup_progress.move_to_end(rid)
-            if len(self._lookup_progress) > _LOOKUP_PROGRESS_MAX_REQUESTS:
-                self._lookup_progress.popitem(last=False)
+        self._lookup_progress[rid] = _LookupProgress(
+            tuple(page_keys), transfer_keys, result[-1] if result else 0
+        )
+        self._lookup_progress.move_to_end(rid)
+        if len(self._lookup_progress) > _LOOKUP_PROGRESS_MAX_REQUESTS:
+            self._lookup_progress.popitem(last=False)
         return result
 
     def load(self, rid: str, transfers: list[PoolTransfer]) -> bool:

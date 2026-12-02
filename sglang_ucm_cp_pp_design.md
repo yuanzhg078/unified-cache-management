@@ -1,12 +1,12 @@
-# SGLang UCM 的 CP 与 PP 适配设计
+# SGLang UCM 的 CP 与 PP 适配历史设计
 
-当前 `UcmLayerWiseLinker` 在 CP 下复用 SGLang Wrapper 的可恢复前缀同步，在 PP 下使用 UCM 增加的请求入场前协商。CP 与 PP 都由 UCM 查询本地 Store，但跨 rank 的汇总入口不同。当前 PP 按 stage 使用不同的 block ID；本设计在 PP 章节给出共享一个全层 key 的拟议方案，重点说明命中结果如何保持正确。
+> PP 适配已回退，方案暂停。当前 Linker 代码恢复到 UCM `201d8da4` 的实现，外部缓存按 `PP=1` 配置。当前用法见 [Direct Linker](docs/source/developer-guide/sglang_ucm_direct_linker.md) 和 [逐层 PUT](docs/source/developer-guide/sglang_ucm_layerwise_put_design.md)。
 
 ## 设计范围与代码来源
 
-实现基线为 UCM `5bfe0d87` 和配套 SGLang `8aec97f08b`。以下“当前实现”指这两份代码，“共享 key 方案”指尚未实现的改造。
+本文记录 UCM `5bfe0d87` 和配套 SGLang `8aec97f08b` 的历史方案。文中的“当前实现”指这两个提交的代码。共享全层 key 的方案停留在设计阶段。
 
-| 场景 | 当前路径和范围 |
+| 场景 | 历史路径和范围 |
 | --- | --- |
 | mix 默认 CP | `sglang_asu_mix.sh` 启动 TP8、attention CP8、PP1，使用 `interleave` prefill CP，page size 为 64。未开启 attention DP 时，attention TP size 为 1 |
 | 普通 DSA 混部 PP | 逐层 PUT 和 GET 按 stage 执行；现有示例为 PP2、每 stage TP4、attention CP1 |
@@ -23,7 +23,7 @@
 
 **CP 的上述同步是配套 SGLang 已有代码；跨 PP 的 `PrefixAgreement` 是 UCM 补充的逻辑。** 两者不能因为都调用 `all_reduce(MIN)` 就混为一个功能。
 
-来源：[mix 脚本](examples/sglang_asu_mix.sh) · [PP 接入条件](ucm/integration/sglang/patch/v0520/pp_prefix.py#L195) · [现有 PP 使用范围](docs/source/developer-guide/sglang_ucm_layerwise_put_design.md) · [DSA 拆层支持范围](sglang_ucm_dsa_cache_layer_split_design.md)。
+来源：[mix 脚本](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/examples/sglang_asu_mix.sh) · [PP 接入条件](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L195) · [DSA 拆层支持范围](sglang_ucm_dsa_cache_layer_split_design.md)。
 
 ## key 和布局身份
 
@@ -48,7 +48,7 @@ ASU key  = BlockIdHasher(block_id) 的 8 字节结果
 | TP rank | `rank_replicated=False` 时加入；PP 场景还加入 TP size |
 | CP rank | 不加入 block ID 的身份前缀 |
 
-来源：[身份前缀](ucm/integration/sglang/ucm_direct_store_adapter.py#L353) · [block ID 计算](ucm/integration/sglang/ucm_direct_store_adapter.py#L590) · [ASU key 计算](ucm/store/asu/cc/asu_store.cc#L90)。
+来源：[身份前缀](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_store_adapter.py#L353) · [block ID 计算](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_store_adapter.py#L590) · [ASU key 计算](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/store/asu/cc/asu_store.cc#L90)。
 
 ### Store 组名与副本标记
 
@@ -58,7 +58,7 @@ Store 组名的基础形式为 `<最短池名>_<每层片段总字节数>x<组�
 
 Store 的 `unique_id` 则用于区分 Store 实例的共享域和布局，当前包含 CP 坐标。它与 `block_id` 不是同一个 ID：本地 Store 域可以不同，远端逻辑页仍可以使用相同 key。
 
-来源：[组名生成](ucm/integration/sglang/ucm_direct_linker.py#L51) · [bundle 归组](ucm/integration/sglang/ucm_direct_linker.py#L414) · [Store unique ID](ucm/integration/sglang/ucm_direct_store_adapter.py#L370) · [SGLang DSA pool](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/hybrid_cache/linker_pool_assembler.py#L378)。
+来源：[组名生成](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L51) · [bundle 归组](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L414) · [Store unique ID](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_store_adapter.py#L370) · [SGLang DSA pool](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/hybrid_cache/linker_pool_assembler.py#L378)。
 
 ## CP 当前适配流程
 
@@ -70,7 +70,7 @@ mix 默认 TP8、CP8 时，attention TP size 为 1。DSA 的副本标记使 bloc
 
 `_lookup_owner` 默认对持有数据的 rank 为真。`_select_store_ranks()` 在 `attn_cp_size != 1` 时直接返回，不进行共享 Cache owner 去重。因此 mix 默认路径是**各 CP 分别查询相同的页 key**，并非只让 CP0 查询再广播命中数。无持有层的 DSA 拆层 rank 属于例外，见后文。
 
-来源：[rank 初始化](ucm/integration/sglang/ucm_direct_linker.py#L193) · [owner 选择条件](ucm/integration/sglang/ucm_direct_linker.py#L262)。
+来源：[rank 初始化](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L193) · [owner 选择条件](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L262)。
 
 ### 页查询与跨 CP 汇总
 
@@ -130,7 +130,7 @@ CP1 返回 [1, 2]          [0, 1, 1, 0, 0]
 
 对于有稀疏合法边界的其他模型，不能用各 rank 最大值的 `MIN` 替代 mask 交集。例如 `{2, 4}` 与 `{2, 3}` 的交集最大值为 2，而 `MIN(4, 3)` 会错误地得到 3。当前 GLM-5 完整前缀边界连续，才可直观理解为连续命中页数取最小值。
 
-来源：[UCM lookup](ucm/integration/sglang/ucm_direct_linker.py#L702) · [Adapter 查询](ucm/integration/sglang/ucm_direct_store_adapter.py#L620) · [SGLang match 与同步](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/unified_cache/unified_cache_linker.py#L375) · [CP 和 TP 组归约](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/unified_radix_cache.py#L303)。
+来源：[UCM lookup](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L702) · [Adapter 查询](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_store_adapter.py#L620) · [SGLang match 与同步](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/unified_cache/unified_cache_linker.py#L375) · [CP 和 TP 组归约](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/unified_radix_cache.py#L303)。
 
 ### 汇总对齐的前提
 
@@ -148,7 +148,7 @@ CP1 返回 [1, 2]          [0, 1, 1, 0, 0]
 
 普通副本布局的写入 owner 按 attention TP 域选择。mix 默认每个 CP 的 attention TP size 为 1，因此各 CP 都有自己的写入 owner；现有 owner 选择没有把所有 CP 合并成一个写入域。
 
-来源：[逐层 GET worker](ucm/integration/sglang/ucm_direct_linker.py#L884) · [逐层保存计划](ucm/integration/sglang/ucm_direct_linker.py#L1370) · [PUT 提交与等待](ucm/integration/sglang/ucm_direct_linker.py#L1486) · [完成项同步](ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L77)。
+来源：[逐层 GET worker](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L884) · [逐层保存计划](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L1370) · [PUT 提交与等待](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L1486) · [完成项同步](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L77)。
 
 ### DSA 按 CP 拆层的差异
 
@@ -158,7 +158,7 @@ CP1 返回 [1, 2]          [0, 1, 1, 0, 0]
 
 这部分已有独立的 [DSA 拆层设计与完整流程](sglang_ucm_dsa_cache_layer_split_design.md)，它当前的 PP1 限制仍然成立。
 
-## PP 当前适配流程
+## 已回退的 PP 适配流程
 
 ### 按 stage 保存数据与生成 key
 
@@ -178,7 +178,7 @@ PP1 block_id = MD5(PP1身份前缀 | kv_Bx32 | K)
 
 当前两个 block ID 不同，是身份前缀选择的结果。外层 MD5 公式保持不变，`213a11b7` 扩展了前缀中的 PP 布局字段。按 stage 分 block 是当前实现的存储组织方式，并非 PP 必须采用的规则。
 
-来源：[stage 层范围注入](ucm/integration/sglang/ucm_direct_linker.py#L337) · [全局层号转 stage 内层号](ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L116)。
+来源：[stage 层范围注入](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L337) · [全局层号转 stage 内层号](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/layerwise_put_patch.py#L116)。
 
 ### 跨 stage 协商为什么单独实现
 
@@ -186,7 +186,7 @@ SGLang Wrapper 的 `_sync_restorable_prefix()` 只调用 attention CP、attentio
 
 PP stage 按流水线顺序接收请求、处理 microbatch 和交换结果。在普通 `match()` 中直接加入跨 PP 的阻塞 collective，需要额外保证请求和调用次序一致，否则可能与原有收发相互等待。当前 UCM 因而把协商放在请求进入正常 pipeline 之前，通过独立后台线程和 Gloo 组执行。
 
-来源：[SGLang PP 同步语义](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/unified_radix_cache.py#L333) · [PP 协商实现](ucm/integration/sglang/patch/v0520/pp_prefix.py#L32)。
+来源：[SGLang PP 同步语义](https://github.com/yuanzhg078/sglang/blob/8aec97f08b279499077068f50b5187568612d73c/python/sglang/srt/mem_cache/unified_radix_cache.py#L333) · [PP 协商实现](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L32)。
 
 ### 请求入场前的命中协商
 
@@ -223,7 +223,7 @@ sequenceDiagram
 5. 对每个请求的连续可恢复页数执行 `all_reduce(MIN)`。这里处理连续前缀计数，不是通用稀疏边界的 mask 汇总。
 6. 所有 rank 保存共同前缀，经过 barrier 后完成 leader 的入口 Future，再让原请求沿正常 PP 通道传递。各 rank 在入队时把决定绑定为 `req._ucm_pp_prefix`。
 
-来源：[入口暂存](ucm/integration/sglang/patch/v0520/pp_prefix.py#L76) · [本地计数](ucm/integration/sglang/patch/v0520/pp_prefix.py#L99) · [广播与归约](ucm/integration/sglang/patch/v0520/pp_prefix.py#L118) · [请求入口绑定](ucm/integration/sglang/patch/v0520/pp_prefix.py#L220)。
+来源：[入口暂存](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L76) · [本地计数](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L99) · [广播与归约](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L118) · [请求入口绑定](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L220)。
 
 ### 共同前缀如何用于各 stage 加载
 
@@ -235,7 +235,7 @@ sequenceDiagram
 
 当前本地回执是进程内状态，释放源页时可以清除，重启后也不存在。没有回执不等于已验证远端整页完整。因此 `_local_count()` 可以过滤本进程已登记的在途写入，但不能替代持久化的远端完整性状态。
 
-来源：[根据共同前缀定位尾部](ucm/integration/sglang/patch/v0520/pp_prefix.py#L171) · [回执读取](ucm/integration/sglang/ucm_direct_linker.py#L1435) · [回执释放](ucm/integration/sglang/ucm_direct_linker.py#L1605)。
+来源：[根据共同前缀定位尾部](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/patch/v0520/pp_prefix.py#L171) · [回执读取](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L1435) · [回执释放](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L1605)。
 
 ### PP 共享一个全层 key 的拟议方案
 
@@ -266,7 +266,7 @@ PP1 本地层 0～31 → A 的全局层 32～63
 
 各 stage 都用模型总层数描述远端 `block_size`，保持一致的 `tensor_size_list` 和 `sglang_l1` 布局。提交 GET 或 PUT 时使用 `global_layer = pool.start_layer + local_layer` 作为远端 shard index；本地地址仍根据 stage 内层号取值。`sglang_l1` 对 KV、Indexer 分别按全模型 shard 数计算片段区间，因此仅统一 key、仍用 stage 层数计算偏移会访问错误位置。
 
-来源：[当前共享布局入口](ucm/integration/sglang/ucm_direct_linker.py#L339) · [全层 block 大小](ucm/integration/sglang/ucm_direct_store_adapter.py#L489) · [本地行与远端 shard 分离](ucm/integration/sglang/ucm_direct_store_adapter.py#L795) · [ASU 片段偏移](ucm/store/asu/cc/asu_store.cc#L839)。
+来源：[当前共享布局入口](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_linker.py#L339) · [全层 block 大小](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_store_adapter.py#L489) · [本地行与远端 shard 分离](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/integration/sglang/ucm_direct_store_adapter.py#L795) · [ASU 片段偏移](https://github.com/yuanzhg078/unified-cache-management/blob/5bfe0d87a774f6880f5b91d539becd56abaf6653/ucm/store/asu/cc/asu_store.cc#L839)。
 
 ```mermaid
 flowchart TD

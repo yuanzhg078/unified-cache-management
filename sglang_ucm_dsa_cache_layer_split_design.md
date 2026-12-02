@@ -15,7 +15,7 @@
 | ASU | 使用内置 `UcmPipelineStore` 的 `ASU` pipeline 和一个执行实际 I/O 的专用 Fake ASU 节点。样例在 `asu_ids` 中只配置一个节点，关闭 `asu_fake_backend_complete_immediately`，使用本地 fake 路径 |
 | 完整副本互读 | 同样要求 PP=1、attention TP=1、统一的 KV 与 Indexer 布局和专用 Fake ASU。两边使用相同的模型路径、页大小、片段布局、ASU 节点、namespace 和 fake 目录 |
 
-普通 DSA 混部的 PP 支持见 [逐层 PUT 设计](docs/source/developer-guide/sglang_ucm_layerwise_put_design.md)。拆层仍按上表的 PP=1 布局运行。 [Linker 初始化](ucm/integration/sglang/ucm_direct_linker.py#L141) · [共享页选择](ucm/integration/sglang/ucm_direct_linker.py#L339) · [Fake ASU 配置检查](ucm/integration/sglang/ucm_direct_store_adapter.py#L155)
+拆层按上表的 PP=1 布局运行。 [Linker 初始化](ucm/integration/sglang/ucm_direct_linker.py#L141) · [共享页选择](ucm/integration/sglang/ucm_direct_linker.py#L338) · [Fake ASU 配置检查](ucm/integration/sglang/ucm_direct_store_adapter.py#L155)
 
 ### 1.2 启动方式
 

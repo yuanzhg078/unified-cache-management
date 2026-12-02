@@ -126,8 +126,6 @@ class LayoutPreparationTest(unittest.TestCase):
                         rank_replicated=replicated
                     )
                     linker.pools = {}
-                    linker._kv_cache = types.SimpleNamespace(start_layer=0)
-                    linker.num_layers = 1
                     parallel = types.SimpleNamespace(
                         tp_size=tp_size, pp_size=pp_size, nnodes=nnodes, tp_rank=rank
                     )
@@ -168,10 +166,6 @@ class LayoutPreparationTest(unittest.TestCase):
                     ):
                         linker._create_adapter(params, {})
                         linker_module.torch.distributed.all_gather_object.assert_not_called()
-                    self.assertEqual(
-                        adapter._identity.get("pp_layer_range"),
-                        (0, 1) if pp_size > 1 else None,
-                    )
                     adapter._backend_paths_by_group["kv"] = ["/cache"]
                     factory = types.SimpleNamespace(
                         create_connector=lambda _name, config, _module: config
@@ -788,31 +782,6 @@ class LayoutPreparationTest(unittest.TestCase):
         self.assertEqual(ids, block_ids(cp_rank=1, tp_rank=0))
         self.assertNotEqual(ids, block_ids(cp_rank=0, tp_rank=1))
         self.assertNotEqual(ids, block_ids(cp_rank=0, tp_rank=0, pp_rank=1))
-
-    def test_pp_store_identity_includes_stage_allocation(self):
-        def identity(pp_rank, pp_size, start):
-            adapter = adapter_module.UcmDirectStoreAdapter(
-                connector_name="test",
-                module_path=None,
-                store_config={},
-                identity={
-                    "pp_rank": pp_rank,
-                    "pp_size": pp_size,
-                    "pp_layer_range": (start, 2),
-                    "rank_replicated": True,
-                },
-            )
-            return adapter._block_ids(self.transfer())[0], adapter._store_unique_id(
-                "kv",
-                schema=((4, 0),),
-                shard_size=4,
-                tensor_size_list=(4,),
-                block_size=8,
-            )
-
-        default = identity(1, 2, 2)
-        for other in (identity(0, 2, 2), identity(1, 3, 2), identity(1, 2, 3)):
-            assert all(old != new for old, new in zip(default, other, strict=True))
 
     def test_shared_dsa_page_uses_global_shards_for_both_put_paths_and_get(self):
         native = types.SimpleNamespace(

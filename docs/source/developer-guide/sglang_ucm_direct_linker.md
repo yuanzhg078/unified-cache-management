@@ -2,6 +2,8 @@
 
 `UcmDirectLinker` 是 SGLang Unified Radix Cache 到 UCM Store 的直连实现。**每个 Linker 实例有一条加载队列、一条卸载队列，以及各自的 Python worker。** 查询在调用侧同步执行。加载按层把缓存恢复到设备，普通卸载按缓存树节点提交该节点涉及的所有层。本文对应 UCM `b0012d38` 的现有代码，与 [逐层 PUT 设计稿](sglang_ucm_layerwise_put_design.md) 配套阅读。
 
+UCM 外部缓存按 `PP=1` 配置。普通卸载由当前实例处理本地 KV。即使各 PP stage 分别写入了外部缓存，缓存查询也缺少跨 stage 的共同命中边界。
+
 ## 从 SGLang 接到 UCM
 
 SGLang 的动态 Linker 配置指定模块 `ucm.integration.sglang.ucm_direct_linker`、类 `UcmDirectLinker` 和 `linker_extra_config.UCM_CONFIG_FILE`。在 v0.5.20 兼容路径上，UCM 的 registry patch 创建该 Linker，交给 `cache.init_cache_linker()`，并把它的 `LayerWiseLoadCounter` 注册给设备 KV pool 和 TP worker。SGLang 侧缓存树的 `UnifiedCacheLinkerWrapper` 负责请求匹配、源或目标设备页归属、节点锁和 TP 结果汇总。 [动态入口示例](../../../examples/sglang_asu_mix.sh#L33) · [v0.5.20 registry patch](../../../ucm/integration/sglang/patch/v0520/registry_patch.py#L65)
