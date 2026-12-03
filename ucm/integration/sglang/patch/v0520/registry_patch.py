@@ -129,9 +129,17 @@ def apply(*, dsa_layer_split_only: bool = False) -> None:
             kvcache = params.token_to_kv_pool_allocator.get_kvcache()
             kvcache.register_layer_transfer_counter(counter)
             ctx.tp_worker.register_hicache_layer_transfer_counter(counter)
+            if getattr(linker, "layerwise_save_enabled", False):
+                from ucm.integration.sglang.ucm_direct_linker import UcmLayerWiseLinker
+
+                from . import layerwise_put_patch
+
+                if isinstance(linker, UcmLayerWiseLinker):
+                    layerwise_put_patch.bind(cache, ctx.tp_worker, linker)
             if getattr(linker, "_owned_layers", None) is not None:
                 from ucm.integration.sglang.dsa_layer_split import bind_worker
 
+                # Wrap the worker forward after any layerwise PUT hooks are installed.
                 bind_worker(ctx.tp_worker, counter)
         return cache
 

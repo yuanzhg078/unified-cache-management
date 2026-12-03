@@ -908,6 +908,14 @@ class LayoutPreparationTest(unittest.TestCase):
                 addresses=None,
                 address_builder=lambda row: transfer.addresses[row],
             )
+            put = adapter.prepare_offload([lazy])
+            tasks, error = adapter.submit_prepared_offload_layer(put, 2)
+            self.assertIsNone(error)
+            self.assertEqual(len(tasks), 1)
+            _, indexes, rows, _ = native.Dump.call_args.args
+            np.testing.assert_array_equal(indexes, [2, 2])
+            np.testing.assert_array_equal(rows, transfer.addresses[1])
+
             get = adapter.prepare_load([lazy])
             self.assertEqual(set(get), {1, 2, 3})
             adapter.submit_prepared_load_layer(get, 3)
