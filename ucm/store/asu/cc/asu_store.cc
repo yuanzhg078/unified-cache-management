@@ -45,12 +45,13 @@
 
 namespace UC::AsuStore {
 
-enum class TensorLayout { MLA, GQA, HMA };
+enum class TensorLayout { MLA, GQA, HMA, SGLANG_L1 };
 
 namespace {
 
 using AsuStatus = kv::Status;
 using AsuStatusCode = kv::StatusCode;
+constexpr char kSglangL1Layout[] = "sglang_l1";
 
 // Observe the Store call, including validation failures before KV submission.
 template <typename Call>
@@ -77,6 +78,7 @@ TensorLayout ParseTensorLayout(const std::string& layout)
 {
     if (layout == "gqa") { return TensorLayout::GQA; }
     if (layout == "hma") { return TensorLayout::HMA; }
+    if (layout == kSglangL1Layout) { return TensorLayout::SGLANG_L1; }
     return TensorLayout::MLA;
 }
 
@@ -85,15 +87,9 @@ std::size_t AlignUp(std::size_t value, std::size_t alignment)
     return ((value + alignment - 1) / alignment) * alignment;
 }
 
-std::uint64_t HashAsuKey(const Detail::BlockId& block)
-{
-    static Detail::BlockIdHasher hasher;
-    return static_cast<std::uint64_t>(hasher(block));
-}
-
 kv::CacheKey MakeAsuKey(const Detail::BlockId& block)
 {
-    const auto hash = HashAsuKey(block);
+    const auto hash = static_cast<std::uint64_t>(Detail::BlockIdHasher{}(block));
     kv::BinaryKey key{};
     std::memcpy(key.data(), &hash, key.size());
     return kv::CacheKey::FromBytes(key);
@@ -652,8 +648,10 @@ private:
         const auto shardsPerBlock = config.blockSize / config.shardSize;
         std::size_t alignedShardSize = 0;
         for (auto& tensorSize : config.tensorSizes) {
-            tensorSize = AlignUp(tensorSize, kv::kAlignmentBytes);
-            alignedShardSize += tensorSize;
+            const auto alignedSize = AlignUp(tensorSize, kv::kAlignmentBytes);
+            // SGLang's device fragments can occupy consecutive rows with no padding.
+            if (config.tensorLayout != kSglangL1Layout) { tensorSize = alignedSize; }
+            alignedShardSize += alignedSize;
         }
         config.shardSize = alignedShardSize;
         config.blockSize = alignedShardSize * shardsPerBlock;
@@ -751,7 +749,8 @@ private:
                 "asu_trans_provider_backend=fake does not support asu_config_path");
         }
         if (!config.tensorLayout.empty() && config.tensorLayout != "mla" &&
-            config.tensorLayout != "gqa" && config.tensorLayout != "hma") {
+            config.tensorLayout != "gqa" && config.tensorLayout != "hma" &&
+            config.tensorLayout != kSglangL1Layout) {
             return Status::InvalidParam("invalid tensor_layout({})", config.tensorLayout);
         }
         if (config.maxErrorCount == 0 ||
@@ -784,6 +783,13 @@ private:
         if (config.deviceId < 0) { return Status::OK(); }
 
         if (config.tensorSizes.empty()) { return Status::InvalidParam("invalid tensor size"); }
+        if (config.tensorLayout == kSglangL1Layout &&
+            config.transProviderType != kv::TransProviderType::FAKE &&
+            std::any_of(config.tensorSizes.begin(), config.tensorSizes.end(),
+                        [](std::size_t size) { return size % kv::kAlignmentBytes != 0; })) {
+            return Status::InvalidParam("SGLang L1 payload lengths must be 512-byte aligned "
+                                        "with this ASU provider");
+        }
         if (config.tensorLayout == "gqa" &&
             (config.tensorSizes.size() < 2 || config.tensorSizes.size() % 2 != 0)) {
             return Status::InvalidParam("invalid tensor size count({})", config.tensorSizes.size());
@@ -826,6 +832,22 @@ private:
         for (std::size_t index = 0; index < config_.tensorSizes.size(); ++index) {
             offsets[index] = offset;
             offset += config_.tensorSizes[index];
+        }
+        return offsets;
+    }
+
+    std::vector<std::size_t> BuildSglangL1TensorOffsets(std::size_t shardIndex) const
+    {
+        std::vector<std::size_t> offsets(config_.tensorSizes.size());
+        const auto shardCount = ShardsPerBlock();
+        std::size_t fragmentBase = 0;
+        // Each fragment gets a range covering all shards. DSA supplies Indexer then KV,
+        // so visiting fragment positions in reverse places the KV range first.
+        for (std::size_t remaining = offsets.size(); remaining > 0; --remaining) {
+            const auto index = remaining - 1;
+            const auto stride = AlignUp(config_.tensorSizes[index], kv::kAlignmentBytes);
+            offsets[index] = fragmentBase + shardIndex * stride;
+            fragmentBase += shardCount * stride;
         }
         return offsets;
     }
@@ -876,6 +898,7 @@ private:
             case TensorLayout::MLA: return BuildMlaTensorOffsets(shardIndex);
             case TensorLayout::GQA: return BuildGqaTensorOffsets(shardIndex);
             case TensorLayout::HMA: return BuildHmaTensorOffsets(shardIndex);
+            case TensorLayout::SGLANG_L1: return BuildSglangL1TensorOffsets(shardIndex);
         }
         throw std::logic_error("unhandled ASU tensor layout");
     }
@@ -944,9 +967,10 @@ private:
                 return Status::InvalidParam("invalid tensor addr count({})", shard.addrs.size());
             }
             const auto tensorOffsets = BuildTensorOffsets(shard.index);
+            const auto key = MakeAsuKey(shard.owner);
             for (std::size_t tensorIndex = 0; tensorIndex < shard.addrs.size(); ++tensorIndex) {
                 kv::KVBuffer entry;
-                entry.key = MakeAsuKey(shard.owner);
+                entry.key = key;
                 entry.buffer.region.memoryType = kv::MemoryType::DEVICE;
                 entry.buffer.region.addr =
                     reinterpret_cast<std::uint64_t>(shard.addrs[tensorIndex]);
