@@ -429,7 +429,6 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         return false;
     }
     output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    output.close();
     return output.good();
 }
 

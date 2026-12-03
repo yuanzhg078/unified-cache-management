@@ -334,8 +334,12 @@ class UcmDirectLinker(UnifiedCacheLinker):
             "rank_replicated": self.pool_group.rank_replicated,
             "device_id": int(device_module.current_device()),
         }
-        layers = getattr(self, "_owned_layers", None)
-        shared_dsa = (
+        owned_layers = getattr(self, "_owned_layers", None)
+        if owned_layers is not None:
+            identity["dsa_layer_split"] = True
+
+        # Both split and full-replica DSA must agree on one full-model Store block.
+        if (
             params.pp_size == 1
             and self._tp_size == 1
             and not getattr(params, "mtp_draft_device_pools", ())
@@ -343,16 +347,10 @@ class UcmDirectLinker(UnifiedCacheLinker):
             and set(self.pools) == {PoolName.KV, PoolName.INDEXER}
             and len(self._bundles) == 1
             and len(self._bundles[0].tensor_size_list) == 2
-        )
-        if layers is not None:
-            if layers and not shared_dsa:
-                raise ValueError(
-                    "UCM DSA layer split requires uniform KV and Indexer shards."
-                )
-            identity["dsa_layer_split"] = True
-        if shared_dsa and (
-            layers is not None
-            or self._bundles[0].layers == tuple(range(self.num_layers))
+            and (
+                owned_layers is not None
+                or self._bundles[0].layers == tuple(range(self.num_layers))
+            )
         ):
             bundle = self._bundles[0]
             identity["dsa_shared_layout"] = (
@@ -361,6 +359,10 @@ class UcmDirectLinker(UnifiedCacheLinker):
                 _pool_group_name(
                     tuple(map(str, self.pools)), bundle.shard_size, self.num_layers
                 ),
+            )
+        elif owned_layers:
+            raise ValueError(
+                "UCM DSA layer split requires uniform KV and Indexer shards."
             )
         return UcmDirectStoreAdapter.from_config(extra_config or {}, identity)
 

@@ -1,4 +1,4 @@
-"""SGLang 0.5.20 and 0.5.21 hooks for the opt-in UCM layerwise PUT linker."""
+"""Hooks for the opt-in UCM layerwise PUT linker."""
 
 from __future__ import annotations
 

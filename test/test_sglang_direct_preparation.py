@@ -793,8 +793,7 @@ class LayoutPreparationTest(unittest.TestCase):
         factory = Mock(return_value=store)
         config = {
             "store_pipeline": "ASU",
-            "asu_trans_provider_backend": "fake",
-            "asu_ids": [1],
+            "asu_config_path": "asu.conf",
             "storage_backends": "cache",
         }
 
@@ -901,6 +900,7 @@ class LayoutPreparationTest(unittest.TestCase):
             for call in factory.call_args_list:
                 store_config = call.args[1]
                 self.assertEqual(store_config["block_size"], 4 * 24)
+                self.assertEqual(store_config["asu_config_path"], "asu.conf")
 
             adapter, transfer = adapters[1], transfers[1]
             lazy = replace(

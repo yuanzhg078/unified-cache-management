@@ -152,25 +152,7 @@ class UcmDirectStoreAdapter:
         self._module_path = module_path
         self._identity = dict(identity)
         self._store_config = copy.deepcopy(store_config)
-        provider = str(self._store_config.get("asu_trans_provider_backend", "")).lower()
-        shared_fake_asu = (
-            connector_name == "UcmPipelineStore"
-            and not module_path
-            and self._store_config.get("store_pipeline") == "ASU"
-            and provider == "fake"
-            and not self._store_config.get("asu_fake_backend_complete_immediately")
-            and not self._store_config.get("asu_config_path")
-            and not self._store_config.get("asu_view_service_addrs")
-            and len(self._store_config.get("asu_ids") or ()) == 1
-            and not self._store_config.get("asu_shared_provider")
-        )
-        if self._identity.get("dsa_layer_split") and not shared_fake_asu:
-            raise ValueError(
-                "UCM DSA layer split requires one dedicated fake ASU node with IO enabled."
-            )
-        self._shared_dsa_layout = (
-            self._identity.get("dsa_shared_layout") if shared_fake_asu else None
-        )
+        self._shared_dsa_layout = self._identity.get("dsa_shared_layout")
         self._logged_shared_dsa_key_ops: set[str] = set()
         self._block_identity_prefix = self._identity_suffix()
         # Forward GPU events only for the stock Cache|Posix pipeline. Custom

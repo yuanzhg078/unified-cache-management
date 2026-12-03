@@ -12,10 +12,10 @@
 | --- | --- |
 | SGLang 部署 | 使用提供 LayerSplit 设备池的 SGLang 构建，走 Mooncake PD prefill、`interleave` CP 和 eager prefill |
 | UCM 设备池 | 由 `layer_shard_enabled` 选择路径。要求 `PP=1`、`pool.start_layer=0`、attention TP=1，CP 坐标与设备池的 shard 坐标一致。持有层使用固定布局的 KV 和 Indexer，并要求 `mtp_draft_device_pools` 为空 |
-| ASU | 使用内置 `UcmPipelineStore` 的 `ASU` pipeline 和一个执行实际 I/O 的专用 Fake ASU 节点。样例在 `asu_ids` 中只配置一个节点，关闭 `asu_fake_backend_complete_immediately`，使用本地 fake 路径 |
-| 完整副本互读 | 同样要求 PP=1、attention TP=1、统一的 KV 与 Indexer 布局和专用 Fake ASU。两边使用相同的模型路径、页大小、片段布局、ASU 节点、namespace 和 fake 目录 |
+| ASU | 在 YAML 中选择 `ASU` pipeline 和 provider。各 CP rank 须将同一页路由到同一个对象，后端须支持各 rank 向该对象写入各自的偏移。示例使用一个执行文件 I/O 的 Fake ASU 节点 |
+| 完整副本互读 | 两边使用 PP=1、attention TP=1，并使用相同的模型路径、页大小、KV 与 Indexer 片段布局、后端路由和 namespace。使用 fake 时还需要共享文件目录 |
 
-拆层按上表的 PP=1 布局运行。 [Linker 初始化](ucm/integration/sglang/ucm_direct_linker.py#L141) · [共享页选择](ucm/integration/sglang/ucm_direct_linker.py#L338) · [Fake ASU 配置检查](ucm/integration/sglang/ucm_direct_store_adapter.py#L155)
+拆层按上表的 PP=1 布局运行。 [Linker 初始化](ucm/integration/sglang/ucm_direct_linker.py#L141) · [共享页选择](ucm/integration/sglang/ucm_direct_linker.py#L338) · [共享页布局](ucm/integration/sglang/ucm_direct_store_adapter.py#L155)
 
 ### 1.2 启动方式
 
@@ -424,6 +424,6 @@ ASU `Wait()` 返回的错误统一计为失败，包括超时。GET 按本节的
 | `[CacheIO]` | 拆层的 `ordinary_put`、`layerwise_put`、`layerwise_get` 进入各自的等待路径时，首次打印 `completion=direct_wait`。逐层日志的 `layer` 可用于比对本 rank 的持有层，成功与否仍看回执 |
 | `[CacheMatch]` | 请求级日志中的 `hit_external_tokens` 可用于与重发请求的 `cached_tokens` 对照。命中包装在 TP、attention CP 和 PP 坐标均为 0 的 rank 打印，逐层 I/O 仍按各 rank 的持有层发生 |
 
-当前共享布局的实现范围是专用 Fake ASU。真实 provider 的对象可见性契约和多卡故障退出需要在目标环境实测。
+共享页布局由 linker 决定，provider 由 YAML 配置。真实 provider 的多写入者读写、整页可见性和多卡故障退出需要在目标环境实测。
 
 [共享 key 日志](ucm/integration/sglang/ucm_direct_store_adapter.py#L841) · [缓存命中日志](ucm/integration/sglang/patch/cache_match_logging.py#L36) · [ASU 单测](ucm/store/test/case/asu/asu_store_test.cc) · [GET worker 单测](test/test_sglang_load_workers.py) · [逐层 PUT 单测](test/test_sglang_layerwise_put.py)

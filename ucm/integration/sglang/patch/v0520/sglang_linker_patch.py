@@ -35,8 +35,5 @@ def apply(*, dsa_layer_split_only: bool = False) -> None:
     registry_patch = importlib.import_module(
         "ucm.integration.sglang.patch.v0520.registry_patch"
     )
-    if dsa_layer_split_only:
-        registry_patch.apply(dsa_layer_split_only=True)
-    else:
-        registry_patch.apply()
+    registry_patch.apply(dsa_layer_split_only=dsa_layer_split_only)
     logger.info("Applied UCM SGLang linker patch for %s.", version)

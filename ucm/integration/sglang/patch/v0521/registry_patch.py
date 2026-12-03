@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-def apply(*, enable_layerwise_put: bool = False) -> None:
+def apply() -> None:
     from sglang.srt.mem_cache import registry
 
     original = registry.create_unified_radix_cache
@@ -71,7 +71,7 @@ def apply(*, enable_layerwise_put: bool = False) -> None:
         kvcache = params.token_to_kv_pool_allocator.get_kvcache()
         kvcache.register_layer_transfer_counter(counter)
         ctx.tp_worker.register_hicache_layer_transfer_counter(counter)
-        if enable_layerwise_put and getattr(linker, "layerwise_save_enabled", False):
+        if getattr(linker, "layerwise_save_enabled", False):
             from ucm.integration.sglang.patch.v0520 import layerwise_put_patch
             from ucm.integration.sglang.ucm_direct_linker import UcmLayerWiseLinker
 

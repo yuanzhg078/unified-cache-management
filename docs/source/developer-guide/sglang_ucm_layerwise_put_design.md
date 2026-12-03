@@ -13,7 +13,7 @@
 | Full prefill Graph | 选择动态 `UcmLayerWiseLinker` 时，兼容补丁读取解析后的 `prefill.backend` 并在启动校验时报错。Decode Graph 有独立配置 |
 | DSA Cache Layer Split | Mooncake PD prefill 按 CP rank 的持有层写入同一个共享对象，要求 PP=1 |
 
-本设计对应 SGLang v0.5.20 和 v0.5.21 的 UCM 兼容接入。缓存工厂选中 `UcmLayerWiseLinker` 后，绑定依赖设备池的 `set_mla_kv_buffer()` 和 allocator 的 `_release_page_ids()`。实际逐层提交发生在前向调用 setter 时。版本选择和绑定顺序见第 6 节。 [启动参数校验](../../../ucm/integration/sglang/patch/v0520/server_args_patch.py#L83) · [混部脚本](../../../examples/sglang_asu_mix.sh)
+本设计对应 SGLang 的 UCM 兼容补丁。缓存工厂选中 `UcmLayerWiseLinker` 后，绑定依赖设备池的 `set_mla_kv_buffer()` 和 allocator 的 `_release_page_ids()`。实际逐层提交发生在前向调用 setter 时。版本选择和绑定顺序见第 6 节。 [启动参数校验](../../../ucm/integration/sglang/patch/v0520/server_args_patch.py#L83) · [混部脚本](../../../examples/sglang_asu_mix.sh)
 
 `save_index` 是 Linker 实例内的保存计划编号。Scheduler 在解析输入后创建保存计划并填写 `batch.save_index`。TP worker 读取编号并设置 saver 的 `consumer_index`。每个 Linker 持有一个 `LayerwiseSaver` 和一张按编号索引的 `save_plans` 表。eager、Breakable 和 `tc_piecewise` 都通过 KV setter 调用 `save_layer(layer_id)`。后台任务用入队时记录的编号定位计划。
 
@@ -391,7 +391,7 @@ TP 切分布局沿用父类的分 rank block identity，各 rank 写自己命名
 
 ### 6.1 版本选择与绑定
 
-`ENABLE_UCM_PATCH=1` 允许加载 UCM 的 SGLang 兼容补丁，选中动态 `UcmLayerWiseLinker` 的缓存实例才安装逐层 PUT hooks。v0.5.20 走 `patch/v0520`，v0.5.21 走 `patch/v0521`，两者共用 `v0520/layerwise_put_patch.py`。v0.5.22 虽复用 `v0521` 的动态 Linker 工厂兼容代码，当前启用标记只覆盖 v0.5.21。检测到 SGLang 已提供原生动态 Linker 时，入口跳过兼容补丁，只安装命中日志包装。旧私有工厂的拆层特例由 `UCM_DSA_CACHE_LAYER_SPLIT=1` 选择。 [补丁入口](../../../ucm/integration/sglang/patch/apply_patch.py#L52) · [v0521 版本分支](../../../ucm/integration/sglang/patch/v0521/__init__.py#L55)
+`ENABLE_UCM_PATCH=1` 允许加载 UCM 的 SGLang 兼容补丁，选中动态 `UcmLayerWiseLinker` 的缓存实例才安装逐层 PUT hooks。v0.5.20 走 `patch/v0520`，v0.5.21 走 `patch/v0521`，两者共用 `v0520/layerwise_put_patch.py`。v0.5.22 进入兼容补丁路径时也使用 `patch/v0521`，由缓存工厂根据实际创建的 linker 绑定逐层 PUT hooks。检测到 SGLang 已提供原生动态 Linker 时，入口跳过兼容补丁，只安装命中日志包装。旧私有工厂的拆层特例由 `UCM_DSA_CACHE_LAYER_SPLIT=1` 选择。 [补丁入口](../../../ucm/integration/sglang/patch/apply_patch.py#L52) · [v0521 缓存工厂](../../../ucm/integration/sglang/patch/v0521/registry_patch.py#L74)
 
 | SGLang 位置 | UCM patch 动作 |
 | --- | --- |

@@ -783,13 +783,6 @@ private:
         if (config.deviceId < 0) { return Status::OK(); }
 
         if (config.tensorSizes.empty()) { return Status::InvalidParam("invalid tensor size"); }
-        if (config.tensorLayout == kSglangL1Layout &&
-            config.transProviderType != kv::TransProviderType::FAKE &&
-            std::any_of(config.tensorSizes.begin(), config.tensorSizes.end(),
-                        [](std::size_t size) { return size % kv::kAlignmentBytes != 0; })) {
-            return Status::InvalidParam("SGLang L1 payload lengths must be 512-byte aligned "
-                                        "with this ASU provider");
-        }
         if (config.tensorLayout == "gqa" &&
             (config.tensorSizes.size() < 2 || config.tensorSizes.size() % 2 != 0)) {
             return Status::InvalidParam("invalid tensor size count({})", config.tensorSizes.size());
