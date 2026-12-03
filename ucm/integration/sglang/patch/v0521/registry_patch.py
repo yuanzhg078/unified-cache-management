@@ -60,18 +60,21 @@ def apply() -> None:
         cache = (cache_class or UnifiedRadixCache)(params)
         model_runner = getattr(ctx.tp_worker, "model_runner", None)
         forward_stream = getattr(model_runner, "forward_stream", None)
-        cache.init_cache_linker(
-            create_dynamic_linker(
-                server_args,
-                params,
-                components=set(cache.components),
-                forward_stream=forward_stream,
-            )
+        linker = create_dynamic_linker(
+            server_args,
+            params,
+            components=set(cache.components),
+            forward_stream=forward_stream,
         )
+        cache.init_cache_linker(linker)
         counter = cache.linker.layer_done_counter
         kvcache = params.token_to_kv_pool_allocator.get_kvcache()
         kvcache.register_layer_transfer_counter(counter)
         ctx.tp_worker.register_hicache_layer_transfer_counter(counter)
+        if getattr(linker, "_owned_layers", None) is not None:
+            from ucm.integration.sglang.dsa_layer_split import bind_worker
+
+            bind_worker(ctx.tp_worker, counter)
         return cache
 
     create_unified_radix_cache._ucm_patched = True
