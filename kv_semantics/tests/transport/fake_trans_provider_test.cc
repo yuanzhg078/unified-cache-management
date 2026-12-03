@@ -276,6 +276,35 @@ TEST(FakeTransProviderTest, NamespaceIsolatesStoreLoadQueryAndDeleteForTheSameKe
     std::filesystem::remove_all(path, errorCode);
 }
 
+TEST(FakeTransProviderTest, ProvidersWriteDisjointOffsetsToTheSameKey)
+{
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("asu-fake-dsa-" +
+                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    FakeTransProviderConfig config;
+    config.storePath = path.string();
+    {
+        FakeTransProvider firstRank(config);
+        FakeTransProvider secondRank(config);
+        BinaryKey key{};
+        alignas(512) std::array<char, 512> first, second, dest{};
+        first.fill('x');
+        second.fill('y');
+        const auto destAddr = reinterpret_cast<std::uint64_t>(dest.data());
+        ASSERT_TRUE(secondRank.StoreBytes(1, key, 512,
+                                          reinterpret_cast<std::uint64_t>(second.data()), 512));
+        EXPECT_TRUE(firstRank.ExistsKey(1, key));
+        ASSERT_TRUE(firstRank.StoreBytes(1, key, 0,
+                                         reinterpret_cast<std::uint64_t>(first.data()), 512));
+        ASSERT_TRUE(secondRank.LoadBytes(1, key, 0, destAddr, 512));
+        EXPECT_EQ(dest, first);
+        ASSERT_TRUE(firstRank.LoadBytes(1, key, 512, destAddr, 512));
+        EXPECT_EQ(dest, second);
+    }
+    std::error_code errorCode;
+    std::filesystem::remove_all(path, errorCode);
+}
+
 TEST(FakeTransProviderTest, ExistHonorsSeekControl)
 {
     const auto storePath =
