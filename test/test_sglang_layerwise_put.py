@@ -1,5 +1,6 @@
 """Exercise the layerwise PUT pipeline with CPU test doubles."""
 
+import os
 import sys
 from collections import deque
 from concurrent.futures import Future
@@ -88,6 +89,7 @@ def pipeline():
             Empty=Empty,
             deque=deque,
             Future=Future,
+            os=os,
             PoolName=SimpleNamespace(KV="kv"),
             torch=SimpleNamespace(cat=np.concatenate),
             device_module=SimpleNamespace(Event=lambda: ready_events.get_nowait()),
@@ -216,6 +218,30 @@ def test_mixed_node_rejects_offload_without_dumping_missing_pages(pipeline):
     linker._offload_queue.join()
     assert pipeline.ordinary == []
     assert linker.num_completed_offloads() == 0
+
+
+@pytest.mark.parametrize("timing_enabled", [False, True])
+def test_put_timing_logs_once_per_batch(pipeline, monkeypatch, caplog, timing_enabled):
+    monkeypatch.setenv("UCM_LAYERWISE_PUT_TIMING", "1" if timing_enabled else "0")
+    caplog.set_level("INFO", logger=linker_module.logger.name)
+    linker = pipeline.start()
+    index = linker.begin_layerwise_save([kv("ab", 1)])
+    queue_layers(linker, pipeline, index, 0, 1)
+    linker.finish_forward(index, True)
+    pipeline.gate.set()
+    assert linker.save_plans[index].completion.result(timeout=2) is True
+    linker.put_wait_queue.join()
+
+    records = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("[LayerwisePutTiming]")
+    ]
+    assert len(records) == int(timing_enabled)
+    if timing_enabled:
+        assert "pages=2 queued_layers=2 submitted_layers=2 success=True" in records[0]
+        assert "address_build_ms_sum=" in records[0]
+        assert "enqueue_to_submit_ms_max=" in records[0]
 
 
 def test_partial_submit_waits_and_fails_the_whole_node(pipeline):

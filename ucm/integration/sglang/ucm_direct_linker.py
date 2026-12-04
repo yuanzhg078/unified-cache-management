@@ -108,6 +108,7 @@ class _LayerPut:
     save_index: int
     layer_id: int
     ready_event: object
+    enqueued_at: float | None = None
 
 
 @dataclass
@@ -592,6 +593,7 @@ class UcmDirectLinker(UnifiedCacheLinker):
         *,
         for_io: bool,
         lazy_addresses: bool = False,
+        put_timing: _LayerwisePutTiming | None = None,
     ) -> list[UcmLayerTransfer]:
         by_name = {transfer.name: transfer for transfer in transfers}
         result: list[UcmLayerTransfer] = []
@@ -633,13 +635,16 @@ class UcmDirectLinker(UnifiedCacheLinker):
                         )
                     prepared_locations.append(locations_by_pool[entry.name])
 
+                page_count = len(page_keys)
+
                 def build_addresses(
                     layer_index,
                     rows=None,
                     bundle=bundle,
                     locations=tuple(prepared_locations),
-                    page_count=len(page_keys),
+                    page_count=page_count,
                 ):
+                    started_at = time.perf_counter() if put_timing is not None else 0.0
                     layer = bundle.layers[layer_index]
                     if rows is None:
                         rows = np.empty(
@@ -658,6 +663,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
                         next_column = column + len(schema)
                         rows[:, column:next_column] = entry_rows
                         column = next_column
+                    if put_timing is not None:
+                        put_timing.address_build_s += time.perf_counter() - started_at
                     return rows
 
                 if lazy_addresses:
@@ -666,7 +673,7 @@ class UcmDirectLinker(UnifiedCacheLinker):
                     addresses = np.empty(
                         (
                             len(bundle.layers),
-                            len(page_keys),
+                            page_count,
                             len(bundle.tensor_size_list),
                         ),
                         dtype=np.uint64,
@@ -1311,6 +1318,19 @@ class UcmDirectLinker(UnifiedCacheLinker):
 
 
 @dataclass
+class _LayerwisePutTiming:
+    started_at: float
+    plan_s: float = 0.0
+    linker_prepare_s: float = 0.0
+    adapter_prepare_s: float = 0.0
+    address_build_s: float = 0.0
+    submit_s: float = 0.0
+    enqueue_to_submit_max_s: float = 0.0
+    store_wait_s: float = 0.0
+    submitted_layers: int = 0
+
+
+@dataclass
 class _SavePlan:
     transfers: list[PoolTransfer]
     page_ids: set[int]
@@ -1321,6 +1341,7 @@ class _SavePlan:
     failed: bool = False
     settled: bool = False
     prepared: dict | None = None
+    timing: _LayerwisePutTiming | None = None
 
 
 class LayerwiseSaver:
@@ -1349,6 +1370,7 @@ class UcmLayerWiseLinker(UcmDirectLinker):
         self.release_source_pages = None
         self._accept_saves = True
         self._logged_layer_put_count = 0
+        self._log_put_timing = os.getenv("UCM_LAYERWISE_PUT_TIMING") == "1"
         super().__init__(*args, **kwargs)
         self._save_owner = (
             getattr(self, "_owned_layers", None) != ()
@@ -1367,6 +1389,11 @@ class UcmLayerWiseLinker(UcmDirectLinker):
     def begin_layerwise_save(self, transfers: list[PoolTransfer]) -> int:
         if not self._accept_saves:
             return -1
+        timing = (
+            _LayerwisePutTiming(time.perf_counter())
+            if self._log_put_timing and self._save_owner
+            else None
+        )
         completion = Future()
         new_pages = set()
         registrations = {}
@@ -1426,7 +1453,11 @@ class UcmLayerWiseLinker(UcmDirectLinker):
         self.saver.producer_index += 1
         index = self.saver.producer_index
         with self._save_lock:
-            self.save_plans[index] = _SavePlan(expanded, new_pages, completion)
+            if timing is not None:
+                timing.plan_s = time.perf_counter() - timing.started_at
+            self.save_plans[index] = _SavePlan(
+                expanded, new_pages, completion, timing=timing
+            )
         return index
 
     def get_layerwise_receipts(self, page_keys) -> set[Future[bool]]:
@@ -1450,7 +1481,8 @@ class UcmLayerWiseLinker(UcmDirectLinker):
         with self._save_lock:
             plan.queued_layers.add(layer_id)
             plan.outstanding += 1
-        self._offload_queue.put(_LayerPut(index, layer_id, event))
+        enqueued_at = time.perf_counter() if plan.timing is not None else None
+        self._offload_queue.put(_LayerPut(index, layer_id, event, enqueued_at))
 
     def finish_forward(self, save_index: int, success: bool) -> None:
         with self._save_lock:
@@ -1458,7 +1490,7 @@ class UcmLayerWiseLinker(UcmDirectLinker):
             plan.forward_success = success
             result = self._save_result(plan)
         if result is not None:
-            plan.completion.set_result(result)
+            self._publish_save_result(save_index, plan, result)
 
     def _save_result(self, plan: _SavePlan) -> bool | None:
         # Called with the state lock held. Future callbacks run outside it.
@@ -1478,7 +1510,35 @@ class UcmLayerWiseLinker(UcmDirectLinker):
             plan.outstanding -= 1
             result = self._save_result(plan)
         if result is not None:
-            plan.completion.set_result(result)
+            self._publish_save_result(index, plan, result)
+
+    def _publish_save_result(self, index: int, plan: _SavePlan, result: bool) -> None:
+        timing = plan.timing
+        finished_at = time.perf_counter() if timing is not None else 0.0
+        plan.completion.set_result(result)
+        if timing is not None:
+            logger.info(
+                "[LayerwisePutTiming] cp_rank=%d tp_rank=%d batch=%d pages=%d "
+                "queued_layers=%d submitted_layers=%d success=%s "
+                "plan_ms=%.3f linker_prepare_ms=%.3f adapter_prepare_ms=%.3f "
+                "address_build_ms_sum=%.3f adapter_submit_ms_sum=%.3f "
+                "enqueue_to_submit_ms_max=%.3f store_wait_ms_sum=%.3f batch_ms=%.3f",
+                self._attn_cp_rank,
+                self._tp_rank,
+                index,
+                len(plan.page_ids),
+                len(plan.queued_layers),
+                timing.submitted_layers,
+                result,
+                timing.plan_s * 1000,
+                timing.linker_prepare_s * 1000,
+                timing.adapter_prepare_s * 1000,
+                timing.address_build_s * 1000,
+                timing.submit_s * 1000,
+                timing.enqueue_to_submit_max_s * 1000,
+                timing.store_wait_s * 1000,
+                (finished_at - timing.started_at) * 1000,
+            )
 
     def _try_submit_layer(self, work: _LayerPut) -> bool:
         if not self._save_owner:
@@ -1486,13 +1546,19 @@ class UcmLayerWiseLinker(UcmDirectLinker):
             return True
         plan = self.save_plans[work.save_index]
         event = work.ready_event
+        timing = plan.timing
         if plan.prepared is None:
             try:
-                plan.prepared = self.adapter.prepare_offload(
-                    self._page_transfers(
-                        plan.transfers, for_io=True, lazy_addresses=True
-                    )
+                started_at = time.perf_counter() if timing is not None else 0.0
+                transfers = self._page_transfers(
+                    plan.transfers, for_io=True, lazy_addresses=True, put_timing=timing
                 )
+                if timing is not None:
+                    prepared_at = time.perf_counter()
+                    timing.linker_prepare_s = prepared_at - started_at
+                plan.prepared = self.adapter.prepare_offload(transfers)
+                if timing is not None:
+                    timing.adapter_prepare_s = time.perf_counter() - prepared_at
             except Exception:
                 logger.exception(
                     "UCM layerwise address preparation failed batch=%d", work.save_index
@@ -1507,9 +1573,20 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                 handle = int(getattr(event, "cuda_event", 0) or 0)
             if not handle and not event.query():
                 return False
+            if timing is not None:
+                submit_at = time.perf_counter()
+                address_before = timing.address_build_s
+                if work.enqueued_at is not None:
+                    timing.enqueue_to_submit_max_s = max(
+                        timing.enqueue_to_submit_max_s, submit_at - work.enqueued_at
+                    )
             tasks, error = self.adapter.submit_prepared_offload_layer(
                 plan.prepared, work.layer_id, prerequisite_handle=handle
             )
+            if timing is not None:
+                address_s = timing.address_build_s - address_before
+                timing.submit_s += time.perf_counter() - submit_at - address_s
+                timing.submitted_layers += bool(tasks)
         except Exception:
             logger.exception(
                 "UCM layerwise PUT failed batch=%d layer=%d",
@@ -1527,7 +1604,10 @@ class UcmLayerWiseLinker(UcmDirectLinker):
             )
         if tasks:
             self.put_wait_queue.put((work, tasks, error is None))
-            if error is None and self._logged_layer_put_count < _LAYERWISE_PUT_LOG_LIMIT:
+            if (
+                error is None
+                and self._logged_layer_put_count < _LAYERWISE_PUT_LOG_LIMIT
+            ):
                 logger.info(
                     "UCM layerwise saver submitted%s PUT: tp_rank=%d batch=%d layer=%d pages=%d",
                     " first" if self._logged_layer_put_count == 0 else "",
@@ -1545,6 +1625,8 @@ class UcmLayerWiseLinker(UcmDirectLinker):
         logged_store_wait = False
         while (item := self.put_wait_queue.get()) is not None:
             work, tasks, success = item
+            timing = self.save_plans[work.save_index].timing
+            wait_at = time.perf_counter() if timing is not None else 0.0
             try:
                 if not logged_store_wait:
                     logger.info(
@@ -1564,6 +1646,8 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                     work.layer_id,
                 )
                 success = False
+            if timing is not None:
+                timing.store_wait_s += time.perf_counter() - wait_at
             self._finish_save_layer(work.save_index, success)
             self.put_wait_queue.task_done()
             del item, work, tasks
