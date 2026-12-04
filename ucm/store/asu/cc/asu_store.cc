@@ -832,15 +832,10 @@ private:
     std::vector<std::size_t> BuildSglangL1TensorOffsets(std::size_t shardIndex) const
     {
         std::vector<std::size_t> offsets(config_.tensorSizes.size());
-        const auto shardCount = ShardsPerBlock();
-        std::size_t fragmentBase = 0;
-        // Each fragment gets a range covering all shards. DSA supplies Indexer then KV,
-        // so visiting fragment positions in reverse places the KV range first.
-        for (std::size_t remaining = offsets.size(); remaining > 0; --remaining) {
-            const auto index = remaining - 1;
-            const auto stride = AlignUp(config_.tensorSizes[index], kv::kAlignmentBytes);
-            offsets[index] = fragmentBase + shardIndex * stride;
-            fragmentBase += shardCount * stride;
+        auto offset = shardIndex * config_.shardSize;
+        for (std::size_t index = 0; index < config_.tensorSizes.size(); ++index) {
+            offsets[index] = offset;
+            offset += AlignUp(config_.tensorSizes[index], kv::kAlignmentBytes);
         }
         return offsets;
     }

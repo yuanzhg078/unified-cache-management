@@ -32,29 +32,28 @@ flowchart TD
 
 两条池记录仍各自提供显存地址。`_page_transfers()` 检查组内页 key 和命中策略一致，然后按 `[Indexer, KV]` 填地址列。Adapter 给 Store 传入 `tensor_layout="sglang_l1"`、`tensor_size_list=[8448, 73728]`、`shard_size=82176` 和 `block_size=6409728`。 [地址列构建](../../../ucm/integration/sglang/ucm_direct_linker.py#L506) · [Store 配置](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L469)
 
-`page_key` 标识逻辑页。Adapter 把模型与 rank 前缀、组名和 `page_key` 一起哈希成 `block_id`。前缀包含 PP rank，非 TP 副本池再加入 TP rank。DSA 拆层时，key 中的组名取模型总层数，例如 `kv_82176x78`。AsuStore 直接哈希 `block_id` 得到远端 key，并按 `sglang_l1` 布局计算字节偏移。ASU 的 namespace 从 `kv_ns_ids` 配置取得。 [Block ID 生成](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L583) · [ASU key](../../../ucm/store/asu/cc/asu_store.cc#L90) · [共享 DSA 页设计](../../../sglang_ucm_dsa_cache_layer_split_design.md)
+`page_key` 标识逻辑页。Adapter 把模型与 rank 前缀、组名和 `page_key` 一起哈希成 `block_id`。前缀包含 PP rank，非 TP 副本池再加入 TP rank。DSA 拆层时，key 中的组名取模型总层数，例如 `kv_82176x78`。AsuStore 直接哈希 `block_id` 得到远端 key，namespace 从 `kv_ns_ids` 配置取得。切换到按层排布前先清理旧布局的缓存，因为同一个 key 对应的片段偏移已变更。 [Block ID 生成](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L565) · [ASU key](../../../ucm/store/asu/cc/asu_store.cc#L90) · [共享 DSA 页设计](../../../sglang_ucm_dsa_cache_layer_split_design.md)
 
 ## ASU 把地址列映射到远端 offset
 
 一条 Store shard 记录对应某页在当前 group 的某个层位置，包含 `owner`（页的 block ID）、`index`（组内层下标）和 `addrs`（显存地址数组）。例如 78 层 DSA 的 `tensor_size_list` 是 `[8448, 73728]` 字节，每个 shard 都用同一张长度表。组包含部分模型层时，Adapter 负责把逻辑层号映射成组内 shard 下标。 [逐层地址与 shard 选择](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L834)
 
-ASU 的 `BuildKvBuffers()` 按 `tensorIndex` 同时取 `shard.addrs`、`tensorSizes` 和 `tensorOffsets`，每个地址片段生成一条 I/O entry，并按地址范围找到已注册的显存句柄。`BuildSglangL1TensorOffsets()` 倒序访问地址列，为每一列预留覆盖全部 shard 的连续范围，片段步长按 512 字节向上对齐。当前 DSA 的输入列为 `[Indexer, KV]`，因此远端先放 KV。 [ASU offset](../../../ucm/store/asu/cc/asu_store.cc#L839) · [I/O entry 构建](../../../ucm/store/asu/cc/asu_store.cc#L957)
+ASU 的 `BuildKvBuffers()` 按 `tensorIndex` 同时取 `shard.addrs`、`tensorSizes` 和 `tensorOffsets`，每个地址片段生成一条 I/O entry，并按地址范围找到已注册的显存句柄。`BuildSglangL1TensorOffsets()` 先用 shard 下标乘以对齐后的每层步长，再按输入列顺序累加各片段的对齐步长。每个片段的起始偏移都按 512 字节对齐。 [ASU offset](../../../ucm/store/asu/cc/asu_store.cc#L832) · [I/O entry 构建](../../../ucm/store/asu/cc/asu_store.cc#L945)
 
 | `tensorIndex` | 显存地址列 | 实际 I/O 长度 | 该页在组内第 `s` 层的远端 offset |
 | --- | --- | ---: | --- |
-| `0` | Indexer | 8,448 B | `78 × 73,728 + s × 8,704` |
-| `1` | KV | 73,728 B | `s × 73,728` |
+| `0` | Indexer | 8,448 B | `s × 82,432` |
+| `1` | KV | 73,728 B | `s × 82,432 + 8,704` |
 
 ```text
 同一个 ASU key
-[KV L0][KV L1] … [KV L77][Indexer L0][Indexer L1] … [Indexer L77]
-                         ↑ 5,750,784 B
+[Indexer L0][256 B 填充][KV L0][Indexer L1][256 B 填充][KV L1] … [KV L77]
 ```
 
-Adapter 日志里的 `page_block_bytes=6409728` 是整页实际载荷。ASU 计算远端偏移时把 Indexer 的步长对齐到 8,704 字节，fake provider 每次仍按实际片段长度传输。其他模型沿用按元数据和列位置计算的规则。远端列顺序由输入列的逆序决定，具体长度和支持的对齐条件取决于该模型的设备池和 provider。 [ASU 对齐和长度校验](../../../ucm/store/asu/cc/asu_store.cc#L657)
+Adapter 日志里的 `page_block_bytes=6409728` 是整页实际载荷。ASU 把 Indexer 的远端步长对齐到 8,704 字节，I/O 长度仍采用实际片段长度。其他模型也按每层的 `tensor_size_list` 顺序排布。 [ASU 对齐和长度处理](../../../ucm/store/asu/cc/asu_store.cc#L640)
 
 ## PUT、逐层 GET 和 entry 数量
 
 - **普通 PUT** 将一个 group 内的地址按「shard × 页」展开，整个 group 一次提交 `Dump`，ASU 再为每行的每个地址列生成 I/O entry。若同一次提交包含 93 页、78 层，每层有 KV 和 Indexer 两个片段，就有 `93 × 78 × 2 = 14,508` 条 entry。在单 ASU、每批最多 110 条的条件下，KvClient 会分成 132 个子批次。 [Adapter 整组 PUT](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L774) · [ASU 提交](../../../ucm/store/asu/cc/asu_store.cc#L546) · [KvClient 拆批](../../../kv_semantics/src/trans/task/io_scheduler.cc#L37) · [默认每批上限](../../../kv_semantics/include/kv_types.h#L224)
-- **逐层 GET** 对所需的逻辑层取各页对应 shard 的地址。20 页的一层会生成 `20 × 2 = 40` 条 entry，连续加载 30 层总共生成 1,200 条。GET 和 PUT 用同一套 offset 计算。KV 在前和按层穿插只改变远端 offset，当前 ASU 路径的 entry 数由提交的页、shard 和地址片段数决定。 [Adapter 逐层 GET](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L826) · [ASU I/O entry 构建](../../../ucm/store/asu/cc/asu_store.cc#L974)
+- **逐层 GET** 对所需的逻辑层取各页对应 shard 的地址。20 页的一层会生成 `20 × 2 = 40` 条 entry，连续加载 30 层总共生成 1,200 条。GET 和 PUT 用同一套 offset 计算，entry 数由提交的页、shard 和地址片段数决定。 [Adapter 逐层 GET](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L910) · [ASU I/O entry 构建](../../../ucm/store/asu/cc/asu_store.cc#L945)
 - **`Cache|Posix`** 复用相同的 group 和地址列。Cache 按片段长度处理设备侧地址，Posix 收到的 `tensor_size` 设为整条 shard 的大小，按连续 shard 处理缓存文件。两种 pipeline 共享 Linker 的提交格式，各自决定后端 I/O 的粒度。 [Cache 与 Posix 的配置](../../../ucm/store/pipeline/connector.py#L232)

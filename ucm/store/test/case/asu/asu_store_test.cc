@@ -1445,11 +1445,12 @@ TEST(UCAsuStoreTest, UsesMultiSegmentLayerwiseMlaTensorOffsets)
     }
 }
 
-TEST(UCAsuStoreTest, SglangL1UsesKvFirstOffsetsAndHashesBlockIdDirectly)
+TEST(UCAsuStoreTest, SglangL1UsesAlignedLayerMajorOffsetsAndHashesBlockIdDirectly)
 {
     constexpr std::size_t indexerSize = 8448;
     constexpr std::size_t indexerStride = 8704;
-    constexpr std::size_t kvSize = 4096;
+    constexpr std::size_t kvSize = 73728;
+    constexpr std::uint32_t layerStride = indexerStride + kvSize;
 
     UC::AsuStore::AsuStore store;
     auto state = UseFakeClient(store);
@@ -1484,12 +1485,13 @@ TEST(UCAsuStoreTest, SglangL1UsesKvFirstOffsetsAndHashesBlockIdDirectly)
     std::memcpy(expectedKey.data(), &blockHash, expectedKey.size());
     EXPECT_EQ(key, kv::CacheKey::FromBytes(expectedKey));
     const std::array<std::uint32_t, 4> expectedOffsets{
-        2 * kvSize, 0, 2 * kvSize + indexerStride, kvSize,
+        0, indexerStride, layerStride, layerStride + indexerStride,
     };
     const std::array<std::size_t, 4> expectedSizes{indexerSize, kvSize, indexerSize, kvSize};
     for (std::size_t i = 0; i < written.size(); ++i) {
         EXPECT_EQ(written[i].key, key);
         EXPECT_EQ(written[i].offset, expectedOffsets[i]);
+        EXPECT_EQ(written[i].offset % kv::kAlignmentBytes, 0U);
         EXPECT_EQ(written[i].buffer.region.size, expectedSizes[i]);
     }
     EXPECT_EQ(written[0].buffer.region.addr,
@@ -1506,8 +1508,10 @@ TEST(UCAsuStoreTest, SglangL1UsesKvFirstOffsetsAndHashesBlockIdDirectly)
     ASSERT_EQ(state->lastLoadEntries.size(), 2);
     EXPECT_EQ(state->lastLoadEntries[0].key, key);
     EXPECT_EQ(state->lastLoadEntries[0].offset, expectedOffsets[2]);
+    EXPECT_EQ(state->lastLoadEntries[0].buffer.region.size, indexerSize);
     EXPECT_EQ(state->lastLoadEntries[1].key, key);
     EXPECT_EQ(state->lastLoadEntries[1].offset, expectedOffsets[3]);
+    EXPECT_EQ(state->lastLoadEntries[1].buffer.region.size, kvSize);
 }
 
 TEST(UCAsuStoreTest, AlignsTensorSizeAndDerivesShardBlockSize)

@@ -66,9 +66,9 @@ block_id = MD5(UTF-8(身份前缀 + "|" + 组名 + "|" + 逻辑页 key)) 的 16 
 ASU key  = BlockIdHasher(block_id) 的 8 字节结果
 ```
 
-以 78 层、CP=4 为例，本地组名可以是 `kv_82176x20` 或 `kv_82176x19`，算 key 时统一用 `kv_82176x78`。完整副本直接用自己的 `kv_82176x78`。组名记录每层总字节数和层数。共用 ASU namespace 时，页大小、dtype 和 KV／Indexer 各自的字节数也要一致。旧编码写入的缓存需要重新填充。
+以 78 层、CP=4 为例，本地组名可以是 `kv_82176x20` 或 `kv_82176x19`，算 key 时统一用 `kv_82176x78`。完整副本直接用自己的 `kv_82176x78`。组名记录每层总字节数和层数。共用 ASU namespace 时，页大小、dtype 和 KV／Indexer 各自的字节数也要一致。切换到按层排布前先清理旧布局的缓存，因为同一个 key 对应的片段偏移已变更。
 
-AsuStore 直接哈希 `block_id`，并按 `sglang_l1` 计算字节偏移。对照日志时，先对齐 `page_key`，再确认各 CP rank 的 `block_id` 一致。脚本默认模型路径分别是混部的 `/home/models/GLM-5-FP8` 和单机 PD 的 `/home/models/GLM-5.2-W4AFP8`。模型路径不同会产生不同的 block ID。 [身份前缀](ucm/integration/sglang/ucm_direct_store_adapter.py#L353) · [Block ID](ucm/integration/sglang/ucm_direct_store_adapter.py#L590) · [ASU key](ucm/store/asu/cc/asu_store.cc#L90)
+AsuStore 直接哈希 `block_id` 得到远端 key。对照日志时，先对齐 `page_key`，再确认各 CP rank 的 `block_id` 一致。脚本默认模型路径分别是混部的 `/home/models/GLM-5-FP8` 和单机 PD 的 `/home/models/GLM-5.2-W4AFP8`。模型路径不同会产生不同的 block ID。 [身份前缀](ucm/integration/sglang/ucm_direct_store_adapter.py#L335) · [Block ID](ucm/integration/sglang/ucm_direct_store_adapter.py#L565) · [ASU key](ucm/store/asu/cc/asu_store.cc#L90)
 
 #### 本地地址与远端偏移如何对应
 
@@ -80,49 +80,40 @@ AsuStore 直接哈希 `block_id`，并按 `sglang_l1` 计算字节偏移。对�
 | CP1 | `39–77` | `0–38` | `A` | `39–77` |
 
 - **本地显存。** Adapter 用地址表行号查出当前 rank 的 KV、Indexer 显存指针。系统按连续区间分层时，地址表行号等于全局模型层号减去本 rank 持有的首层号。I/O 描述符的 `KVBuffer.buffer.region.addr` 保存实际指针，PUT 时用作源地址，GET 时用作目标地址。
-- **远端 ASU。** Adapter 把从 0 开始的全局模型层号 `layer_id` 传入 Store 的 `shardIndex`。AsuStore 把这个下标换算为从共享对象 `A` 起点算起的字节偏移，填入 `KVBuffer.offset`。公式里的 `N` 是模型总层数，此例为 `78`。
+- **远端 ASU。** Adapter 把从 0 开始的全局模型层号 `layer_id` 传入 Store 的 `shardIndex`。AsuStore 把这个下标乘以对齐后的每层步长，再按输入列顺序加上片段在层内的偏移，填入 `KVBuffer.offset`。
 
 示例中的 KV、Indexer 实际片段长度分别为 `73728`、`8448` 字节，按 512 字节对齐后的远端步长分别为 `73728`、`8704` 字节。
 
 ```text
-远端 KV 字节偏移      = layer_id × 73728
-远端 Indexer 字节偏移 = N × 73728 + layer_id × 8704
+每层远端步长          = 8704 + 73728 = 82432
+远端 Indexer 字节偏移 = layer_id × 82432
+远端 KV 字节偏移      = layer_id × 82432 + 8704
 ```
 
-CP1 读写第 `39` 层时，本地端从地址表第 `0` 行取显存指针，远端用 `shardIndex=39` 计算 KV 偏移 `2875392` 和 Indexer 偏移 `6090240`。完整副本模式下，本地地址表包含所有层，第 `39` 层的地址在第 `39` 行，远端两个字节偏移相同。
+CP1 读写第 `39` 层时，本地端从地址表第 `0` 行取显存指针，远端用 `shardIndex=39` 计算 Indexer 偏移 `3214848` 和 KV 偏移 `3223552`。完整副本模式下，本地地址表包含所有层，第 `39` 层的地址在第 `39` 行，远端两个字节偏移相同。
 
-每个写入 rank 都给 ASU 配置相同的原始 `block_size`，即 `78 × 82,176 = 6,409,728` 字节。AsuStore 根据对齐步长计算 `6,429,696` 字节的远端布局容量，每次 I/O 使用片段的实际字节数。 [本地地址生成](ucm/integration/sglang/ucm_direct_linker.py#L587) · [远端 shard 下标](ucm/integration/sglang/ucm_direct_store_adapter.py#L795) · [远端偏移计算](ucm/store/asu/cc/asu_store.cc#L839) · [读写描述符](ucm/store/asu/cc/asu_store.cc#L957)
+每个写入 rank 都给 ASU 配置相同的原始 `block_size`，即 `78 × 82,176 = 6,409,728` 字节。AsuStore 根据对齐步长计算 `6,429,696` 字节的远端布局容量，每次 I/O 使用片段的实际字节数。 [本地地址生成](ucm/integration/sglang/ucm_direct_linker.py#L575) · [远端 shard 下标](ucm/integration/sglang/ucm_direct_store_adapter.py#L770) · [远端偏移计算](ucm/store/asu/cc/asu_store.cc#L832) · [读写描述符](ucm/store/asu/cc/asu_store.cc#L945)
 
 ### 2.2 远端对象布局示例
 
-下图用实测的 78 层、CP=4 展示**一个逻辑页在共享 ASU 对象 `A` 里的布局**。四个 rank 都使用 `A` 的同一个 key。每个框把该 rank 的首个全局层号代入公式，算出从 `A` 起点算起的字节偏移。箭头按字节偏移递增。
+下图以 78 层、CP=4 展示**一个逻辑页在共享 ASU 对象 `A` 里的布局**。四个 rank 都使用 `A` 的同一个 key。各 rank 的区间按全局层号连续排列，每层内部沿用 `[Indexer, KV]` 列顺序。
 
 ```mermaid
-flowchart TB
-    subgraph KV["KV 区，终点 78 × 73,728 = 5,750,784（不含）"]
-        direction LR
-        K0["CP0 层 0–19<br/>0 × 73,728<br/>= 0"] --> K1["CP1 层 20–39<br/>20 × 73,728<br/>= 1,474,560"]
-        K1 --> K2["CP2 层 40–58<br/>40 × 73,728<br/>= 2,949,120"]
-        K2 --> K3["CP3 层 59–77<br/>59 × 73,728<br/>= 4,349,952"]
-    end
-    subgraph IDX["Indexer 区，终点 78 × (73,728 + 8,704) = 6,429,696（不含）"]
-        direction LR
-        I0["CP0 层 0–19<br/>78 × 73,728<br/>+ 0 × 8,704<br/>= 5,750,784"] --> I1["CP1 层 20–39<br/>78 × 73,728<br/>+ 20 × 8,704<br/>= 5,924,864"]
-        I1 --> I2["CP2 层 40–58<br/>78 × 73,728<br/>+ 40 × 8,704<br/>= 6,098,944"]
-        I2 --> I3["CP3 层 59–77<br/>78 × 73,728<br/>+ 59 × 8,704<br/>= 6,264,320"]
-    end
-    KV --> IDX
+flowchart LR
+    C0["CP0 层 0–19<br/>从 0 B 开始"] --> C1["CP1 层 20–39<br/>从 1,648,640 B 开始"]
+    C1 --> C2["CP2 层 40–58<br/>从 3,297,280 B 开始"]
+    C2 --> C3["CP3 层 59–77<br/>从 4,863,488 B 开始"]
 ```
 
 以 CP1 的首个持有层 `20` 为例，本地取地址表第 `0` 行，远端用 `shardIndex=20` 计算两个区间。下表每行的字节区间包含起点，终点不计入当前片段。
 
 | 对象 `A` 内的片段 | 起始字节偏移 | 终点字节偏移 | 字节数 |
 | --- | ---: | ---: | ---: |
-| 第 20 层 KV | 1,474,560 | 1,548,288 | 73,728 |
-| 第 20 层 Indexer | 5,924,864 | 5,933,312 | 8,448 |
-| Indexer 对齐填充 | 5,933,312 | 5,933,568 | 256 |
+| 第 20 层 Indexer | 1,648,640 | 1,657,088 | 8,448 |
+| Indexer 对齐填充 | 1,657,088 | 1,657,344 | 256 |
+| 第 20 层 KV | 1,657,344 | 1,731,072 | 73,728 |
 
-读写第 `20` 层时，两笔 I/O 分别访问对应的 KV 和 Indexer 片段。Indexer 的实际 I/O 长度是 `8,448` 字节，加上 `256` 字节对齐填充后，下一层 Indexer 从 `5,933,568` 开始。图中的 `6,429,696` 字节是对齐后的对象容量，末尾的对齐填充可以不写入 Fake ASU 文件。
+读写第 `20` 层时，Indexer 传输 `8,448` 字节，随后留出 `256` 字节填充让本层 KV 的起点对齐。下一层 Indexer 从 `1,731,072` 开始。整个对象的对齐后容量为 `6,429,696` 字节。
 
 ## 3. 普通 PUT、逐层 PUT 与 EXISTS
 
