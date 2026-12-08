@@ -1368,7 +1368,17 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                     submit_or_defer_layer(deferred_layer_puts.popleft())
                 for pending in in_flight:
                     if isinstance(pending, _PendingOffload) and pending.result is None:
+                        had_store_tasks = bool(pending.tasks)
                         self._poll_node_offload(pending)
+                        if had_store_tasks and pending.result is not None:
+                            logger.info(
+                                "UCM ordinary PUT fallback completed: "
+                                "cp_rank=%d tp_rank=%d node_seq=%d success=%s",
+                                self._attn_cp_rank,
+                                self._tp_rank,
+                                pending.sequence,
+                                pending.result,
+                            )
                 next_poll_at = time.perf_counter() + (
                     _LAYERWISE_POLL_INTERVAL_S
                     if deferred_layer_puts

@@ -295,7 +295,8 @@ def test_node_reuses_one_save_batch_for_multiple_pages(pipeline):
     assert pipeline.ordinary == []
 
 
-def test_layerwise_ack_stays_behind_an_earlier_ordinary_offload(pipeline):
+def test_layerwise_ack_stays_behind_an_earlier_ordinary_offload(pipeline, caplog):
+    caplog.set_level("INFO", logger=linker_module.logger.name)
     linker = pipeline.start()
     ordinary_ready = Event()
     linker.adapter.submit_offload = Mock(return_value=["ordinary"])
@@ -323,6 +324,14 @@ def test_layerwise_ack_stays_behind_an_earlier_ordinary_offload(pipeline):
 
     assert linker._offload_results.get(timeout=2) is False
     assert linker._offload_results.get(timeout=2) is True
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("UCM ordinary PUT fallback completed:")
+    ] == [
+        "UCM ordinary PUT fallback completed: "
+        "cp_rank=0 tp_rank=0 node_seq=1 success=False"
+    ]
 
 
 def test_node_rejects_receipts_from_different_save_batches(pipeline):
