@@ -166,7 +166,8 @@ def test_same_key_in_two_batches_has_independent_receipts(pipeline):
 
 
 @pytest.mark.parametrize("owned_layers", [(2, 3), ()])
-def test_split_save_plan_only_waits_for_owned_layers(pipeline, owned_layers):
+def test_split_save_plan_only_waits_for_owned_layers(pipeline, owned_layers, caplog):
+    caplog.set_level("INFO")
     linker = pipeline.start(owned_layers=owned_layers)
     transfers = [kv("a", 1)]
     index = linker.begin_layerwise_save(transfers)
@@ -176,6 +177,18 @@ def test_split_save_plan_only_waits_for_owned_layers(pipeline, owned_layers):
     pipeline.gate.set()
     assert linker._offload_results.get(timeout=2) is True
     assert pipeline.waited == [(("a",), layer) for layer in owned_layers]
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("[LayerSplit] PUT complete")
+    ]
+    if owned_layers:
+        assert messages == [
+            "[LayerSplit] PUT complete mode=layer_wise cp_rank=0 tp_rank=0 "
+            f"layers=2-3 pages=1 save_batch_id={index}"
+        ]
+    else:
+        assert not messages
 
 
 def test_wait_thread_does_not_block_submissions_and_releases_sources(pipeline):

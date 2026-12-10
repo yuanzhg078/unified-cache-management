@@ -104,6 +104,7 @@ class LoadWorkerTest(unittest.TestCase):
                     synchronize=lambda: events.append(("forward_done", None)),
                 )
             )
+        transfer = types.SimpleNamespace(page_keys=("page1", "page2"))
         if prefetch:
             future = Future()
             future.add_done_callback(
@@ -114,10 +115,10 @@ class LoadWorkerTest(unittest.TestCase):
             if cancelled:
                 future.cancel()
             obj._load_queue.put(
-                linker_module._PrefetchLoad([object()], ready_events, future)
+                linker_module._PrefetchLoad([transfer], ready_events, future)
             )
         else:
-            obj._load_queue.put((0, {"req": [object()]}, ready_events))
+            obj._load_queue.put((0, {"req": [transfer]}, ready_events))
         obj._load_queue.put(None)
         obj._load_worker()
         self.assertEqual(obj._load_queue.unfinished_tasks, 0)
@@ -187,7 +188,14 @@ class LoadWorkerTest(unittest.TestCase):
                 )
 
     def test_split_get_submits_only_owned_layers_before_waiting(self):
-        events = self.run_worker(owned_layers=(2, 3))
+        with patch.object(linker_module.logger, "info") as info:
+            events = self.run_worker(owned_layers=(2, 3))
+        message, *args = info.call_args.args
+        self.assertEqual(
+            message % tuple(args),
+            "[LayerSplit] GET complete mode=layer_wise cp_rank=0 tp_rank=0 "
+            "layers=2-3 pages=2 load_batch_id=0 request_ids=['req']",
+        )
         self.assertEqual(
             events,
             [
