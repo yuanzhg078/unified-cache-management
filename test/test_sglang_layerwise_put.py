@@ -37,7 +37,7 @@ def kv(keys, first_page):
 
 @pytest.fixture
 def pipeline():
-    owner = SimpleNamespace(rank=0)
+    owner = SimpleNamespace(rank=0, owned_layers=None)
     gate = Event()
     submitted, waited, ordinary_dumps, freed = Queue(), [], [], []
     ready_events = Queue()
@@ -46,7 +46,9 @@ def pipeline():
     def init(linker):
         linker.page_size = 4
         linker._tp_rank, linker._dump_ranks = owner.rank, (0,)
-        linker._bundles = [SimpleNamespace(layers=(0, 1))]
+        linker._owned_layers = owner.owned_layers
+        layers = (0, 1) if owner.owned_layers is None else owner.owned_layers
+        linker._bundles = [SimpleNamespace(layers=layers)] if layers else []
         linker._closed = False
         linker._load_queue, linker._completed_loads = Queue(), Queue()
         linker._pending_loads, linker._lookup_progress, linker._load_results = (
@@ -95,10 +97,13 @@ def pipeline():
     ):
         linkers = []
 
-        def start(rank=0, *, native=True):
+        def start(rank=0, *, native=True, owned_layers=None):
             owner.rank = rank
+            owner.owned_layers = owned_layers
             linker = linker_module.UcmLayerWiseLinker()
-            prepare = Mock(side_effect=lambda keys: {0: keys, 1: keys})
+            prepare = Mock(
+                side_effect=lambda keys: dict.fromkeys(linker._save_layers, keys)
+            )
             linker.adapter = SimpleNamespace(
                 supports_transfer_prerequisite=native,
                 prepare_offload=prepare,
@@ -158,6 +163,19 @@ def test_same_key_in_two_batches_has_independent_receipts(pipeline):
     pipeline.gate.set()
     assert linker._offload_results.get(timeout=2) is False
     assert linker._offload_results.get(timeout=2) is True
+
+
+@pytest.mark.parametrize("owned_layers", [(2, 3), ()])
+def test_split_save_plan_only_waits_for_owned_layers(pipeline, owned_layers):
+    linker = pipeline.start(owned_layers=owned_layers)
+    transfers = [kv("a", 1)]
+    index = linker.begin_layerwise_save(transfers)
+    assert linker.offload(transfers)
+    queue_layers(linker, pipeline, index, 0, 1, 2, 3)
+    linker.finish_forward(index, True)
+    pipeline.gate.set()
+    assert linker._offload_results.get(timeout=2) is True
+    assert pipeline.waited == [(("a",), layer) for layer in owned_layers]
 
 
 def test_wait_thread_does_not_block_submissions_and_releases_sources(pipeline):

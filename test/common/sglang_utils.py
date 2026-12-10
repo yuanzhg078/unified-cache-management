@@ -73,7 +73,12 @@ linker_module = load_source(
     "ucm/integration/sglang/ucm_direct_linker.py",
     **{
         name: getattr(adapter_module, name)
-        for name in ("UcmDirectStoreAdapter", "UcmLayerTransfer", "UcmPoolMetadata")
+        for name in (
+            "DsaSharedLayout",
+            "UcmDirectStoreAdapter",
+            "UcmLayerTransfer",
+            "UcmPoolMetadata",
+        )
     },
 )
 pipeline_module = load_source(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single-node PD test for UCM layerwise PUT with a fake ASU.
+# Single-node PD test for UCM DSA LayerSplit with a fake ASU.
 #
 #   prefill  GPU [P_BASE_GPU, P_BASE_GPU+P_TP)  sglang_asu_pd_prefill.sh, UCM layerwise linker
 #   decode   GPU [D_BASE_GPU, D_BASE_GPU+D_TP)  plain Mooncake decode, no UCM linker
@@ -21,6 +21,8 @@
 #   P_PORT=31002 D_PORT=31001 ROUTER_PORT=31345 BOOTSTRAP_PORT=31145
 #   P_IB_DEVICE / D_IB_DEVICE (Mooncake NICs next to each GPU group)
 #   P_ATTN_CP_SIZE=$P_TP (1 disables prefill CP)
+#   UCM_DSA_CACHE_LAYER_SPLIT=0 disables the default LayerSplit with prefill CP
+#   UCM_LINKER=UcmDirectLinker selects ordinary PUT (default UcmLayerWiseLinker)
 #   KV_CACHE_DTYPE, CONTEXT_LENGTH  (applied to both workers; must match)
 #   P_EXTRA_ARGS, D_EXTRA_ARGS
 set -euo pipefail

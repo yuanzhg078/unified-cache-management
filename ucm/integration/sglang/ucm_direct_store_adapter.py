@@ -22,6 +22,15 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class DsaSharedLayout:
+    """Full-model ASU page layout shared by the DSA layer owners."""
+
+    num_layers: int
+    tensor_size_list: tuple[int, ...]
+    block_id_group: str
+
+
+@dataclass(frozen=True)
 class UcmPoolMetadata:
     name: str
     pool_name: str
@@ -87,10 +96,15 @@ class _PreparedPipelineTransfer:
             )
         )
 
-    def dump_data(self, addresses: np.ndarray, prerequisite_handle: int = 0) -> Task:
-        # The flattened address rows are ordered by Store shard, then page.
+    def dump_data(
+        self,
+        addresses: np.ndarray,
+        shard_indexes: tuple[int, ...],
+        prerequisite_handle: int = 0,
+    ) -> Task:
+        # Address rows are grouped by local shard, then page.
         rows = np.arange(len(addresses), dtype=np.uint64)
-        indexes = rows // self.page_count
+        indexes = np.asarray(shard_indexes, dtype=np.uint64)[rows // self.page_count]
         ids = self.ids.reshape(self.page_count, -1)[rows % self.page_count].reshape(-1)
         return self.task_type(
             self.store.Dump(ids, indexes, addresses, prerequisite_handle)
@@ -111,6 +125,7 @@ class _PreparedStoreTransfer:
     store: UcmKVStoreBaseV1
     block_ids: list[bytes]
     shards_by_layer: dict[int, tuple[int, ...]]
+    shard_indexes: tuple[int, ...]
     prepared_io: _PreparedPipelineTransfer | None = None
 
 
@@ -141,12 +156,14 @@ class UcmDirectStoreAdapter:
         module_path: str | None,
         store_config: dict[str, Any],
         identity: dict[str, Any],
+        shared_dsa_layout: DsaSharedLayout | None = None,
     ) -> None:
         self._connector_name = connector_name
         self._module_path = module_path
         self._identity = dict(identity)
         self._block_identity_prefix = self._identity_suffix()
         self._store_config = copy.deepcopy(store_config)
+        self._shared_dsa_layout = shared_dsa_layout
         # Forward GPU events only for the stock Cache|Posix pipeline. Custom
         # Stores and other pipelines use the CPU-wait fallback.
         self.supports_transfer_prerequisite = (
@@ -167,7 +184,11 @@ class UcmDirectStoreAdapter:
 
     @classmethod
     def from_config(
-        cls, config: dict[str, Any], identity: dict[str, Any]
+        cls,
+        config: dict[str, Any],
+        identity: dict[str, Any],
+        *,
+        shared_dsa_layout: DsaSharedLayout | None = None,
     ) -> "UcmDirectStoreAdapter":
         config_file = config.get("UCM_CONFIG_FILE")
         if not config_file:
@@ -203,6 +224,7 @@ class UcmDirectStoreAdapter:
             module_path=connector.get("ucm_connector_module_path"),
             store_config=store_config,
             identity=identity,
+            shared_dsa_layout=shared_dsa_layout,
         )
 
     def _estimate_gc_capacities(
@@ -453,6 +475,17 @@ class UcmDirectStoreAdapter:
                     f"group={store_group} shard_size={shard_size} "
                     f"block_size={payload_size}."
                 )
+            layout = self._shared_dsa_layout
+            if layout is not None:
+                shared_block_size = layout.num_layers * shard_size
+                if (
+                    tuple(tensor_size_list) != layout.tensor_size_list
+                    or payload_size > shared_block_size
+                ):
+                    raise ValueError(
+                        f"Invalid shared DSA page schema for {store_group}."
+                    )
+                payload_size = shared_block_size
             store_config = copy.deepcopy(self._store_config)
             if store_group in self._gc_capacity_by_group:
                 store_config["posix_capacity_gb"] = self._gc_capacity_by_group[
@@ -548,7 +581,10 @@ class UcmDirectStoreAdapter:
         self, transfer: UcmLayerTransfer, page_keys: Iterable[str] | None = None
     ) -> list[bytes]:
         keys = transfer.page_keys if page_keys is None else page_keys
-        prefix = f"{self._block_identity_prefix}|{transfer.store_group}|"
+        group = transfer.store_group
+        if self._shared_dsa_layout is not None:
+            group = self._shared_dsa_layout.block_id_group
+        prefix = f"{self._block_identity_prefix}|{group}|"
         return [hashlib.md5(f"{prefix}{key}".encode("utf-8")).digest() for key in keys]
 
     @staticmethod
@@ -746,12 +782,19 @@ class UcmDirectStoreAdapter:
                 ):
                     raise ValueError("address/schema mismatch")
                 block_ids = self._block_ids(transfer)
+                shard_indexes = tuple(range(len(transfer.layers)))
+                if self._shared_dsa_layout is not None:
+                    shard_indexes = transfer.layers
+                    layer_count = self._shared_dsa_layout.num_layers
+                    if any(not 0 <= layer < layer_count for layer in shard_indexes):
+                        raise ValueError("DSA layer is outside the shared ASU page.")
                 prepared.append(
                     _PreparedStoreTransfer(
                         transfer=transfer,
                         store=layout.store,
                         block_ids=block_ids,
                         shards_by_layer=layout.shards_by_layer,
+                        shard_indexes=shard_indexes,
                         prepared_io=self._prepare_pipeline_io(layout.store, block_ids),
                     )
                 )
@@ -800,9 +843,10 @@ class UcmDirectStoreAdapter:
                         if transfer.address_builder is not None
                         else transfer.addresses[shard]
                     )
+                    remote_shard = item.shard_indexes[shard]
                     if item.prepared_io is not None:
                         task = item.prepared_io.dump_layer(
-                            shard, addresses, prerequisite_handle
+                            remote_shard, addresses, prerequisite_handle
                         )
                     else:
                         options = (
@@ -812,7 +856,7 @@ class UcmDirectStoreAdapter:
                         )
                         task = item.store.dump_data(
                             item.block_ids,
-                            [shard] * len(item.block_ids),
+                            [remote_shard] * len(item.block_ids),
                             addresses,
                             **options,
                         )
@@ -833,14 +877,16 @@ class UcmDirectStoreAdapter:
         if not len(addresses):
             return
         if item.prepared_io is not None:
-            task = item.prepared_io.dump_data(addresses, prerequisite_handle)
+            task = item.prepared_io.dump_data(
+                addresses, item.shard_indexes, prerequisite_handle
+            )
         else:
             # Keep custom Stores on their public interface. Native Pipeline
             # consumes these descriptors before returning the task handle.
             page_count = len(item.block_ids)
             rows = range(len(addresses))
             block_ids = [item.block_ids[row % page_count] for row in rows]
-            indexes = [row // page_count for row in rows]
+            indexes = [item.shard_indexes[row // page_count] for row in rows]
             task = (
                 item.store.dump_data(
                     block_ids,
@@ -860,6 +906,7 @@ class UcmDirectStoreAdapter:
         is_offload: bool,
         logical_layer: int | None = None,
         prerequisite_handle: int = 0,
+        on_submit_error: Callable[[Exception], None] | None = None,
     ) -> list[_StoreTask]:
         tasks: list[_StoreTask] = []
         for item in prepared:
@@ -884,25 +931,26 @@ class UcmDirectStoreAdapter:
                     )
                 shard_indices = item.shards_by_layer.get(logical_layer, ())
                 for shard_index in shard_indices:
-                    # The Store index is local to this bundle; transfer.layers
-                    # contains the corresponding SGLang logical layer.
                     addresses = (
                         transfer.address_builder(shard_index)
                         if transfer.address_builder is not None
                         else transfer.addresses[shard_index]
                     )
+                    remote_shard = item.shard_indexes[shard_index]
                     args = (
-                        (shard_index, addresses)
+                        (remote_shard, addresses)
                         if item.prepared_io is not None
                         else (
                             item.block_ids,
-                            [shard_index] * len(item.block_ids),
+                            [remote_shard] * len(item.block_ids),
                             addresses,
                         )
                     )
                     task = operation(*args, **transfer_options)
                     tasks.append(_StoreTask(item.store, task, addresses))
-            except Exception:
+            except Exception as error:
+                if on_submit_error is not None:
+                    on_submit_error(error)
                 # A later layer, batch or group can fail after earlier tasks
                 # started. Reap those handles before their device buffers can
                 # be reused by the caller.
@@ -930,12 +978,15 @@ class UcmDirectStoreAdapter:
         prepared: dict[int, list[_PreparedStoreTransfer]],
         logical_layer: int,
         prerequisite_handle: int = 0,
+        *,
+        on_submit_error: Callable[[Exception], None] | None = None,
     ) -> list[_StoreTask]:
         return self._submit_prepared(
             prepared.get(logical_layer, []),
             is_offload=False,
             logical_layer=logical_layer,
             prerequisite_handle=prerequisite_handle,
+            on_submit_error=on_submit_error,
         )
 
     def submit_offload(

@@ -14,16 +14,31 @@ ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}
 tp_size=${TP_SIZE:-8}
 attn_cp_size=${ATTN_CP_SIZE:-$tp_size}
 log_file=${LOG_FILE:-}  # "-" disables the tee and writes to stdout only.
+linker=${UCM_LINKER:-UcmLayerWiseLinker}
 
 prefill_cp_args=()
-if [[ $attn_cp_size != 1 ]]; then
+default_layer_split=0
+if (( attn_cp_size > 1 )); then
   prefill_cp_args+=(--enable-prefill-cp --cp-strategy interleave)
+  default_layer_split=1
 fi
+layer_split=${UCM_DSA_CACHE_LAYER_SPLIT:-$default_layer_split}
 
 disaggregation_args=(
   --disaggregation-mode prefill
   --disaggregation-transfer-backend mooncake
 )
+case $layer_split in
+  1)
+    if (( attn_cp_size <= 1 )); then
+      printf 'DSA LayerSplit requires ATTN_CP_SIZE greater than 1.\n' >&2
+      exit 1
+    fi
+    disaggregation_args+=(--enable-dsa-cache-layer-split --disable-prefill-cuda-graph)
+    ;;
+  0) ;;
+  *) printf 'UCM_DSA_CACHE_LAYER_SPLIT must be 0 or 1.\n' >&2; exit 1 ;;
+esac
 [[ -n ${IB_DEVICE:-} ]] && disaggregation_args+=(--disaggregation-ib-device "$IB_DEVICE")
 [[ -n ${BOOTSTRAP_PORT:-} ]] && disaggregation_args+=(--disaggregation-bootstrap-port "$BOOTSTRAP_PORT")
 
@@ -64,10 +79,10 @@ import sys
 
 print(json.dumps({
     "linker_module_path": "ucm.integration.sglang.ucm_direct_linker",
-    "linker": "UcmLayerWiseLinker",
+    "linker": sys.argv[2],
     "linker_extra_config": {"UCM_CONFIG_FILE": os.path.abspath(sys.argv[1])},
 }))
-' "$ucm_config_file")
+' "$ucm_config_file" "$linker")
 
 launch_cmd=("$python_bin" -m sglang.launch_server \
   --model-path "$model_path" \
@@ -97,6 +112,7 @@ launch_cmd=("$python_bin" -m sglang.launch_server \
   --unified-cache-external-linker-config "$linker_config" \
   ${extra_args[@]+"${extra_args[@]}"})
 
+printf 'Prefill linker=%s, layer split=%s\n' "$linker" "$layer_split"
 if [[ $log_file == - ]]; then
   exec "${launch_cmd[@]}"
 fi
