@@ -1140,6 +1140,20 @@ class UcmDirectLinker(UnifiedCacheLinker):
                         len(pending),
                         list(pending),
                     )
+                else:
+                    if owned_layers and prepared_transfers:
+                        logger.info(
+                            "[LayerSplit] GET complete mode=%s cp_rank=%d tp_rank=%d "
+                            "layers=%d-%d pages=%d load_batch_id=%d request_ids=%s",
+                            "prefetch" if prefetch else "layer_wise",
+                            self._attn_cp_rank,
+                            self._tp_rank,
+                            owned_layers[0],
+                            owned_layers[-1],
+                            sum(len(transfer.page_keys) for transfer in page_transfers),
+                            counter_index,
+                            list(pending),
+                        )
                 finally:
                     finish_timing(timings, prepare_metric)
                     if observation is not None:
@@ -1316,6 +1330,17 @@ class UcmDirectLinker(UnifiedCacheLinker):
         finish_timing(pending.timings, "offload_io_duration_ms")
         if pending.observation is not None:
             pending.observation.finish(pending.result)
+        if pending.result and pending.tasks and self._owned_layers:
+            logger.info(
+                "[LayerSplit] PUT complete mode=ordinary cp_rank=%d tp_rank=%d "
+                "layers=%d-%d pages=%d node_seq=%d",
+                self._attn_cp_rank,
+                self._tp_rank,
+                self._owned_layers[0],
+                self._owned_layers[-1],
+                sum(len(transfer.page_keys) for transfer in pending.transfers),
+                pending.sequence,
+            )
         pending.tasks = []
         pending.transfers = []
         pending.ready_events = []
@@ -1517,8 +1542,7 @@ class UcmLayerWiseLinker(UcmDirectLinker):
             plan = self.save_plans[save_index]
             plan.forward_success = success
             result = self._save_result(plan)
-        if result is not None:
-            plan.completion.set_result(result)
+        self._publish_save_result(save_index, plan, result)
 
     def _save_result(self, plan: _SavePlan) -> bool | None:
         # Called with the state lock held. Future callbacks run outside it.
@@ -1537,6 +1561,23 @@ class UcmLayerWiseLinker(UcmDirectLinker):
             plan.failed |= not success
             plan.pending_layer_count -= 1
             result = self._save_result(plan)
+        self._publish_save_result(index, plan, result)
+
+    def _publish_save_result(
+        self, index: int, plan: _SavePlan, result: bool | None
+    ) -> None:
+        owned_layers = self._owned_layers
+        if result and owned_layers and self._save_owner:
+            logger.info(
+                "[LayerSplit] PUT complete mode=layer_wise cp_rank=%d tp_rank=%d "
+                "layers=%d-%d pages=%d save_batch_id=%d",
+                self._attn_cp_rank,
+                self._tp_rank,
+                owned_layers[0],
+                owned_layers[-1],
+                len(plan.page_ids),
+                index,
+            )
         if result is not None:
             plan.completion.set_result(result)
 

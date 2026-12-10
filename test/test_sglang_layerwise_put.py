@@ -137,7 +137,8 @@ def queue_layers(pipeline, index, *layers, event=None):
 
 
 @pytest.mark.parametrize("pipeline", [(2, 3), ()], indirect=True)
-def test_split_save_plan_only_waits_for_owned_layers(pipeline):
+def test_split_save_plan_only_waits_for_owned_layers(pipeline, caplog):
+    caplog.set_level("INFO")
     linker = pipeline.linker
     owned_layers = linker._owned_layers
     transfers = [kv("a", 1)]
@@ -148,6 +149,18 @@ def test_split_save_plan_only_waits_for_owned_layers(pipeline):
     pipeline.gate.set()
     assert linker._offload_results.get(timeout=2)[0] is True
     assert pipeline.waited == [(("a",), layer) for layer in owned_layers]
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("[LayerSplit] PUT complete")
+    ]
+    if owned_layers:
+        assert messages == [
+            "[LayerSplit] PUT complete mode=layer_wise cp_rank=0 tp_rank=0 "
+            f"layers=2-3 pages=1 save_batch_id={index}"
+        ]
+    else:
+        assert not messages
 
 
 def test_wait_thread_does_not_block_submissions_and_releases_sources(pipeline):
