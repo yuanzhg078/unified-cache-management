@@ -11,7 +11,7 @@
 #
 # Usage:
 #   bash examples/sglang_asu_pd_single_node.sh start    # preflight, P + D, router
-#   bash examples/sglang_asu_pd_single_node.sh smoke    # request, flush P cache, request again
+#   bash examples/sglang_asu_pd_single_node.sh smoke    # request, flush P cache, request again; print TTFT
 #   bash examples/sglang_asu_pd_single_node.sh status
 #   bash examples/sglang_asu_pd_single_node.sh stop
 #
@@ -319,30 +319,73 @@ do_smoke() {
 import json, sys
 n = int(sys.argv[1])
 text = "下面是一份编号清单，请记住它。\n" + " ".join(f"条目{i}" for i in range(n)) + "\n请用一句话说明这份清单的规律。"
-print(json.dumps({"text": text, "sampling_params": {"temperature": 0, "max_new_tokens": 32}}))
+print(json.dumps({
+    "text": text,
+    "stream": True,
+    "sampling_params": {"temperature": 0, "max_new_tokens": 32},
+}))
 ' "$items")
 
-  local round reply
+  local round
   for round in 1 2; do
     if (( round == 2 )); then
       log "flushing prefill radix cache"
       curl -sf -m 60 -X POST "http://$host:$p_port/flush_cache" >/dev/null || die "flush_cache failed"
       sleep "${SMOKE_FLUSH_WAIT:-5}"
     fi
-    reply=$(curl -s -m 1800 "$router/generate" -H 'Content-Type: application/json' -d "$body")
-    printf '%s' "$reply" | "$python_bin" -c '
-import json, sys
-round_no = sys.argv[1]
-raw = sys.stdin.read()
-try:
-    r = json.loads(raw)
-except ValueError:
-    sys.exit(f"round {round_no}: non-JSON reply: {raw[:300]}")
-m = r.get("meta_info", {}) if isinstance(r, dict) else {}
-text = str(r.get("text", r))[:80] if isinstance(r, dict) else str(r)[:80]
-print("round %s: prompt_tokens=%s cached_tokens=%s e2e=%s text=%r" % (
-    round_no, m.get("prompt_tokens"), m.get("cached_tokens"), m.get("e2e_latency"), text))
-' "$round"
+    printf '%s' "$body" | "$python_bin" -c '
+import json
+import sys
+import time
+from urllib.request import Request, urlopen
+
+url, round_no = sys.argv[1:]
+request = Request(
+    url,
+    data=sys.stdin.buffer.read(),
+    headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+)
+first_token_at = None
+meta = {}
+text = ""
+start = time.perf_counter()
+with urlopen(request, timeout=1800) as response:
+    for line in response:
+        if not line.startswith(b"data:"):
+            continue
+        received_at = time.perf_counter()
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
+            break
+        event = json.loads(payload)
+        if "error" in event:
+            error = event["error"]
+            sys.exit(f"round {round_no}: generation failed: {error}")
+        meta.update(event.get("meta_info", {}))
+        chunk = event.get("text", "")
+        if first_token_at is None and (event.get("output_ids") or chunk):
+            first_token_at = received_at
+        if chunk:
+            text = chunk
+    else:
+        sys.exit(f"round {round_no}: generation stream ended before [DONE]")
+
+if first_token_at is None:
+    sys.exit(f"round {round_no}: no generated token received")
+print(
+    "round %s: ttft_ms=%.1f total_ms=%.1f prompt_tokens=%s cached_tokens=%s "
+    "server_e2e_s=%s text=%r"
+    % (
+        round_no,
+        (first_token_at - start) * 1000,
+        (received_at - start) * 1000,
+        meta.get("prompt_tokens"),
+        meta.get("cached_tokens"),
+        meta.get("e2e_latency"),
+        text[:80],
+    )
+)
+' "$router/generate" "$round"
   done
   log "round 2 should show cached_tokens close to prompt_tokens (restored from ASU)."
   log "For a cold round 1, set asu_fake_backend_path to a fresh directory in the UCM config."
