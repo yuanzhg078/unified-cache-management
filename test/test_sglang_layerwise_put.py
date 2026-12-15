@@ -158,8 +158,8 @@ def test_same_key_in_two_batches_has_independent_receipts(pipeline):
     queue_layers(linker, pipeline, second, 0, 1)
     linker.finish_forward(second, True)
     pipeline.gate.set()
-    assert linker._offload_results.get(timeout=2) is False
-    assert linker._offload_results.get(timeout=2) is True
+    assert linker._offload_results.get(timeout=2)[0] is False
+    assert linker._offload_results.get(timeout=2)[0] is True
 
 
 def test_wait_thread_does_not_block_submissions_and_releases_sources(pipeline):
@@ -203,10 +203,10 @@ def test_wait_thread_does_not_block_submissions_and_releases_sources(pipeline):
     assert linker._offload_results.empty()
 
     pipeline.gate.set()
-    assert linker._offload_results.get(timeout=2) is True
+    assert linker._offload_results.get(timeout=2)[0] is True
     assert pipeline.ordinary == []
     assert linker.offload([kv("b", 2)])
-    assert linker._offload_results.get(timeout=2) is True
+    assert linker._offload_results.get(timeout=2)[0] is True
     assert pipeline.ordinary == [("b",)]
     assert linker.save_plans[second].completion.result(timeout=2) is True
     assert linker.num_completed_saves() == 2
@@ -232,7 +232,10 @@ def test_check_events_reduces_only_node_offload_results(
         ),
     )
 
+    receipt = Future()
     linker = SimpleNamespace(
+        take_offload_results=Mock(return_value=[(True, receipt)]),
+        invalidate_failed_receipts=Mock(),
         num_completed_saves=lambda: 3,
         commit_completed_saves=Mock(),
         saver=object(),
@@ -244,7 +247,6 @@ def test_check_events_reduces_only_node_offload_results(
         num_completed_loads=lambda: 2,
         num_completed_offloads=lambda: 1,
         drain_loads=Mock(),
-        take_completed_offloads=Mock(side_effect=lambda count: [True] * count),
         commit_completed_offloads=Mock(),
     )
     reductions = []
@@ -274,12 +276,15 @@ def test_check_events_reduces_only_node_offload_results(
 
     original_check_events.assert_not_called()
     wrapper.drain_loads.assert_called_once_with(1)
-    wrapper.take_completed_offloads.assert_called_once_with(remote_offload_count)
     linker.commit_completed_saves.assert_called_once_with(2)
     if remote_offload_count:
+        linker.take_offload_results.assert_called_once_with(1)
+        linker.invalidate_failed_receipts.assert_called_once_with([False], (receipt,))
         assert reductions == [[2, 1, 3], [1]]
         wrapper.commit_completed_offloads.assert_called_once_with([False])
     else:
+        linker.take_offload_results.assert_not_called()
+        linker.invalidate_failed_receipts.assert_not_called()
         assert reductions == [[2, 1, 3]]
         wrapper.commit_completed_offloads.assert_not_called()
 
@@ -293,7 +298,7 @@ def test_node_reuses_one_save_batch_for_multiple_pages(pipeline):
     queue_layers(linker, pipeline, index, 0, 1)
     linker.finish_forward(index, True)
     pipeline.gate.set()
-    assert linker._offload_results.get(timeout=2) is True
+    assert linker._offload_results.get(timeout=2)[0] is True
     assert pipeline.ordinary == []
 
 
@@ -323,8 +328,8 @@ def test_layerwise_ack_stays_behind_an_earlier_ordinary_offload(pipeline):
     finally:
         ordinary_ready.set()
 
-    assert linker._offload_results.get(timeout=2) is False
-    assert linker._offload_results.get(timeout=2) is True
+    assert linker._offload_results.get(timeout=2)[0] is False
+    assert linker._offload_results.get(timeout=2)[0] is True
 
 
 def test_node_rejects_receipts_from_different_save_batches(pipeline):
@@ -352,6 +357,18 @@ def test_mixed_node_rejects_offload_without_dumping_missing_pages(pipeline):
     assert linker.num_completed_offloads() == 0
 
 
+def test_only_failed_layerwise_receipts_are_invalidated(pipeline):
+    linker = pipeline.start()
+    first, second = Future(), Future()
+    linker._page_receipts = {1: ("a", first), 2: ("b", second)}
+    linker.invalidate_failed_receipts([True, True], (first, second))
+    linker.invalidate_failed_receipts([False], (None,))
+    assert linker._page_receipts == {1: ("a", first), 2: ("b", second)}
+
+    linker.invalidate_failed_receipts([True, False], (first, second))
+    assert linker._page_receipts == {1: ("a", first)}
+
+
 def test_partial_submit_waits_and_fails_the_whole_node(pipeline):
     linker = pipeline.start()
     pipeline.fail_layers.add(1)
@@ -365,12 +382,18 @@ def test_partial_submit_waits_and_fails_the_whole_node(pipeline):
     ]
     assert linker._offload_results.empty()
     pipeline.gate.set()
-    assert linker._offload_results.get(timeout=2) is False
+    success, receipt = linker._offload_results.get(timeout=2)
+    assert success is False
+    assert receipt is linker.save_plans[index].completion
     assert pipeline.waited == [(("a",), 0), (("a",), 1)]
     assert pipeline.ordinary == []
+    linker.invalidate_failed_receipts([success], (receipt,))
+    assert linker.has_saved_pages()
     linker.commit_completed_saves(1)
+    pipeline.fail_layers.clear()
     assert linker.offload([kv("a", 1)])
-    assert linker._offload_results.get(timeout=2) is False
+    assert linker._offload_results.get(timeout=2) == (True, None)
+    assert pipeline.ordinary == [("a",)]
 
 
 def test_non_owner_checks_forward_and_layers_only(pipeline):
@@ -393,6 +416,7 @@ def test_reset_reaps_pending_layers_before_releasing_pins(pipeline):
     receipt = linker.save_plans[index].completion
     queue_layers(linker, pipeline, index, 0)
     assert pipeline.submitted.get(timeout=2) == (("a",), 0)
+    assert linker.filter_free_pages([1]) == []
     assert linker.filter_free_pages([1]) == []
     assert linker.deferred_source_tokens() == 4
     reset = Thread(target=linker.reset, daemon=True)
