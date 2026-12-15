@@ -1481,6 +1481,17 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                 exc_info=error,
             )
         if tasks:
+            logger.info(
+                "UCM layerwise PUT submitted: cp_rank=%d tp_rank=%d "
+                "batch=%d layer=%d pages=%d tasks=%d success=%s",
+                self._attn_cp_rank,
+                self._tp_rank,
+                work.save_index,
+                work.layer_id,
+                len(plan.page_ids),
+                len(tasks),
+                error is None,
+            )
             self.put_wait_queue.put((work, tasks, error is None))
         else:
             self._finish_save_layer(work.save_index, False)
@@ -1582,6 +1593,15 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                     work.layer_id,
                 )
                 success = False
+            logger.info(
+                "UCM layerwise PUT completed: cp_rank=%d tp_rank=%d "
+                "batch=%d layer=%d success=%s",
+                self._attn_cp_rank,
+                self._tp_rank,
+                work.save_index,
+                work.layer_id,
+                success,
+            )
             self._finish_save_layer(work.save_index, success)
             self.put_wait_queue.task_done()
             del item, work, tasks

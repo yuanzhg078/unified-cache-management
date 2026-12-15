@@ -149,6 +149,22 @@ def queue_layers(linker, pipeline, index, *layers, event=None):
     linker.saver.consumer_index = -1
 
 
+def test_layerwise_put_logs_submission_and_completion(pipeline, caplog):
+    caplog.set_level("INFO", logger=linker_module.logger.name)
+    linker = pipeline.start()
+    index = linker.begin_layerwise_save([kv("a", 1)])
+    done = linker.save_plans[index].completion
+    queue_layers(linker, pipeline, index, 0, 1)
+    linker.finish_forward(index, True)
+    pipeline.gate.set()
+    assert done.result(timeout=2) is True
+    for layer in (0, 1):
+        fields = f"cp_rank=0 tp_rank=0 batch={index} layer={layer}"
+        submitted = f"UCM layerwise PUT submitted: {fields} pages=1 tasks=1 success=True"
+        completed = f"UCM layerwise PUT completed: {fields} success=True"
+        assert caplog.messages.index(submitted) < caplog.messages.index(completed)
+
+
 def test_same_key_in_two_batches_has_independent_receipts(pipeline):
     linker = pipeline.start(native=False)
     first = linker.begin_layerwise_save([kv("a", 1)])
