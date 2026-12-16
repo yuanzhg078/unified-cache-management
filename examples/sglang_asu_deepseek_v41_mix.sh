@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# SGLang's GB300 low-latency recipe uses TP4/EP4. This launcher uses
-# TP8/EP8 for one server on eight GPUs and keeps the recipe's decode settings.
+# TP8/EP8 with small batches for DSpark PUT/GET checks.
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python_bin=${PYTHON_BIN:-python}
 model_path=${MODEL_PATH:-/home/models/DeepSeek-V4.1-Flash}
@@ -25,17 +24,16 @@ launch_cmd=(
   --tp 8
   --ep-size 8
   --mem-fraction-static 0.8
-  --cuda-graph-max-bs-decode 64
+  --context-length "${CONTEXT_LENGTH:-8192}"
+  --max-running-requests "${MAX_RUNNING_REQUESTS:-4}"
+  --cuda-graph-max-bs-decode "${CUDA_GRAPH_MAX_BS_DECODE:-4}"
+  --chunked-prefill-size "${CHUNKED_PREFILL_SIZE:-2048}"
   --reasoning-parser auto
   --tool-call-parser auto
   --trust-remote-code
   --disaggregation-mode null
   --enable-cache-report
 )
-
-if [[ -n ${CONTEXT_LENGTH:-} ]]; then
-  launch_cmd+=(--context-length "$CONTEXT_LENGTH")
-fi
 
 case "$enable_dspark" in
   1) launch_cmd+=(--speculative-algorithm DSPARK --speculative-dspark-block-size 5) ;;
