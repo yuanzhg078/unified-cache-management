@@ -56,7 +56,13 @@ UCM 先按页索引来源和层映射 `(indices_from_pool, layer_mapping)` 合�
 | `deepseek_v4_c1_167168x1` | `20` | KV `149,760 → 150,016` | Indexer `17,408 → 17,408` | 167,424 | 167,424 |
 | `deepseek_v4_c2_83584x3` | `2、8、14` | KV `74,880 → 75,264` | Indexer `8,704 → 8,704` | 83,968 | 251,904 |
 
-例如，`swa_299520x3` 的两个 `149,760 B` 片段分别对齐为 `150,016 B`，每个 shard 因此占 `300,032 B`。TP8 对应每 rank 4 个 Store 实例，共 32 个本地实例。脚本的 fake ASU 示例给四组 Store 配置同一个 `kv_ns_ids: [100]`，UCM 将 `store_group` 编入 block ID 来区分对象。若部署的 ASU 要求每个 namespace 对应一种固定对象尺寸，可按表中的四种对齐后 block 大小分别规划 namespace，并为各组传入各自的 ID。PR #1939 的共享客户端按 FA/WA 两个角色配对，应用到这四组 Store 需要额外适配。 [示例 ASU 配置](../../../examples/ucm_asu.yaml#L1) · [UCM 生成 block ID](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L603) · [PR #1939](https://github.com/ModelEngine-Group/unified-cache-management/pull/1939)
+例如，`swa_299520x3` 的两个 `149,760 B` 片段分别对齐为 `150,016 B`，每个 shard 因此占 `300,032 B`。TP8 对应每 rank 4 个 Store 实例，共 32 个本地实例。
+
+### 四个 Store 分别使用哪个 ASU namespace
+
+从仓库根目录执行 `bash examples/sglang_asu_deepseek_v41_mix.sh`，默认开启 DSpark，使用 [V4.1 的 fake ASU 配置](../../../examples/ucm_asu_deepseek_v41.yaml)。`asu_namespace_map` 按上表的 Store group 名称分配 ID。主模型 SWA 用 `100`，主模型与 Draft 打包的 SWA 用 `101`，C1 用 `102`，C2 用 `103`。各 rank 使用同一套映射。启动日志中的 `UCM ASU Store group=… kv_ns_id=…` 可用于核对实际分配。
+
+Adapter 在创建 Store 前检查各组是否都有映射，再给每个 Store 传入单元素的 `kv_ns_ids`。ID 必须是互不重复的无符号 32 位整数。配置 `asu_namespace_map` 时请移除 `kv_ns_ids` 和 `asu_config_path`。如果页大小或模型布局改变，按实际组名更新映射。 [Adapter 配置与校验](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L181)
 
 ### MooncakeDirectLinker 的对象布局
 

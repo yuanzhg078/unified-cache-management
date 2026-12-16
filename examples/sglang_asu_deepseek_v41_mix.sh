@@ -10,7 +10,7 @@ host=${SGLANG_HOST_IP:-141.111.65.134}
 port=${PORT:-30002}
 enable_ucm=${ENABLE_UCM:-1}
 enable_dspark=${ENABLE_DSPARK:-1}
-ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu.yaml"}
+ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu_deepseek_v41.yaml"}
 log_dir=${LOG_DIR:-/home/z00591349/logs}
 log_file=${LOG_FILE:-}  # Use '-' for stdout only.
 

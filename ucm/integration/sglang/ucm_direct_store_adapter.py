@@ -178,6 +178,23 @@ class UcmDirectStoreAdapter:
             else None
         )
         self._shared_dsa_layout = shared_dsa_layout
+        self._asu_namespace_map: dict[str, int] = {}
+        if self.store_pipeline == "ASU" and "asu_namespace_map" in self._store_config:
+            namespaces = self._store_config.pop("asu_namespace_map")
+            if "kv_ns_ids" in self._store_config or self._store_config.get("asu_config_path"):
+                raise ValueError(
+                    "asu_namespace_map cannot be combined with kv_ns_ids or asu_config_path."
+                )
+            if not isinstance(namespaces, dict) or not namespaces:
+                raise ValueError("asu_namespace_map must be a non-empty Store group mapping.")
+            for group, ns_id in namespaces.items():
+                if not isinstance(group, str) or not group.strip():
+                    raise ValueError("asu_namespace_map requires non-empty Store group names.")
+                if type(ns_id) is not int or not 0 <= ns_id <= 0xFFFFFFFF:
+                    raise ValueError(f"Invalid uint32 ASU namespace for {group}: {ns_id!r}")
+            if len(set(namespaces.values())) != len(namespaces):
+                raise ValueError("asu_namespace_map requires distinct namespace IDs.")
+            self._asu_namespace_map = namespaces
         # Forward GPU events only for the stock Cache|Posix pipeline. Custom
         # Stores and other pipelines use the CPU-wait fallback.
         self.supports_transfer_prerequisite = (
@@ -294,6 +311,10 @@ class UcmDirectStoreAdapter:
 
     @_record_interface_duration
     def register_device_pools(self, pools: list[UcmPoolMetadata]) -> None:
+        if self._asu_namespace_map:
+            missing = {pool.store_group for pool in pools} - self._asu_namespace_map.keys()
+            if missing:
+                raise ValueError(f"asu_namespace_map missing Store groups: {sorted(missing)}")
         for pool in pools:
             previous = self._pool_metadata.get(pool.name)
             if previous is not None and previous != pool:
@@ -510,6 +531,10 @@ class UcmDirectStoreAdapter:
                     )
                 payload_size = shared_block_size
             store_config = copy.deepcopy(self._store_config)
+            if self._asu_namespace_map:
+                ns_id = self._asu_namespace_map[store_group]
+                store_config["kv_ns_ids"] = [ns_id]
+                logger.info("UCM ASU Store group=%s kv_ns_id=%d", store_group, ns_id)
             if store_group in self._gc_capacity_by_group:
                 store_config["posix_capacity_gb"] = self._gc_capacity_by_group[
                     store_group

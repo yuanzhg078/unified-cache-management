@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+import yaml
 from common.sglang_utils import adapter_module, linker_module, pipeline_module
 
 
@@ -290,6 +291,47 @@ class LayoutPreparationTest(unittest.TestCase):
         self.assertEqual(
             names, [bundle.name for bundle in linker._build_pool_bundles()]
         )
+
+    @patch.object(adapter_module, "yaml", yaml, create=True)
+    def test_asu_namespaces_follow_store_groups_in_any_registration_order(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        groups = {
+            "deepseek_v4_c2_83584x3": 103,
+            "swa_149760x37": 100,
+            "deepseek_v4_c1_167168x1": 102,
+            "swa_299520x3": 101,
+        }
+        pools = [
+            adapter_module.UcmPoolMetadata(
+                name=group,
+                pool_name=group,
+                source_pool="kv",
+                store_group=group,
+                page_size=256,
+                layer_schemas=((0, ((512, 0),)),),
+                device_buffers=((100, 4096),),
+            )
+            for group in groups
+        ]
+        adapter = adapter_module.UcmDirectStoreAdapter.from_config(
+            {"UCM_CONFIG_FILE": str(examples / "ucm_asu_deepseek_v41.yaml")}, {}
+        )
+        with (
+            patch.object(adapter_module, "UcmConnectorFactoryV1", create=True) as factory,
+            patch.object(Path, "mkdir"),
+        ):
+            unknown = replace(pools[0], name="other", store_group="other")
+            with self.assertRaisesRegex(ValueError, "missing Store groups.*other"):
+                adapter.register_device_pools([*pools, unknown])
+            factory.create_connector.assert_not_called()
+            adapter.register_device_pools(pools)
+        calls = factory.create_connector.call_args_list
+        self.assertEqual(len(calls), len(groups))
+        for call in calls:
+            config = call.args[1]
+            group = Path(config["storage_backends"][0]).name
+            self.assertEqual(config["kv_ns_ids"], [groups[group]])
+            self.assertNotIn("asu_namespace_map", config)
 
     def test_registered_backend_paths_use_group_names(self):
         adapter = self.adapter()
