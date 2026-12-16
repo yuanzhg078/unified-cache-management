@@ -14,6 +14,8 @@ log_dir=${LOG_DIR:-/home/z00591349/logs}
 log_file=${LOG_FILE:-}  # Use '-' for stdout only.
 
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}
+# DSpark draft metadata calls seq_lens.tolist() during graph capture.
+export SGLANG_ENABLE_METADATA_GLUE_GRAPH=0
 
 # Let SGLang choose the attention, MoE and FP8 GEMM backends and the KV page size.
 launch_cmd=(
@@ -73,6 +75,7 @@ esac
 launch_cmd+=("$@")
 
 if [[ ${DRY_RUN:-0} == 1 ]]; then
+  printf 'SGLANG_ENABLE_METADATA_GLUE_GRAPH=%q ' "$SGLANG_ENABLE_METADATA_GLUE_GRAPH"
   printf 'CUDA_VISIBLE_DEVICES=%q ENABLE_UCM_PATCH=%q ' "$CUDA_VISIBLE_DEVICES" "$ENABLE_UCM_PATCH"
   printf '%q ' "${launch_cmd[@]}"
   printf '\n'
