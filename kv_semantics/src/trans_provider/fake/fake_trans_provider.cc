@@ -429,7 +429,16 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         return false;
     }
     output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    return output.good();
+    const bool ok = output.good();
+    // Log the fragment at offset zero to correlate PUT with ExistsKey without logging every layer.
+    if (!ok) {
+        KV_ERROR("FakeBackend PUT path={} offset={} length={} write_ok=false", path.string(),
+                 offset, length);
+    } else if (offset == 0) {
+        KV_INFO_UNLIMITED("FakeBackend PUT path={} offset=0 length={} write_ok=true",
+                          path.string(), length);
+    }
+    return ok;
 }
 
 bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint32_t offset,
@@ -479,9 +488,17 @@ bool FakeTransProvider::DeleteKey(NodeId nodeId, const BinaryKey& key)
 
 bool FakeTransProvider::ExistsKey(NodeId nodeId, const BinaryKey& key)
 {
+    const auto path = KeyPath(config_.storePath, nodeId, key);
     std::shared_lock<std::shared_mutex> keyLock(KeyMutex(key));
     std::error_code errorCode;
-    return std::filesystem::exists(KeyPath(config_.storePath, nodeId, key), errorCode);
+    const bool exists = std::filesystem::exists(path, errorCode);
+    keyLock.unlock();
+    if (errorCode) {
+        KV_WARN("FakeBackend ExistsKey path={} hit=false error={}", path.string(), errorCode.message());
+    } else {
+        KV_INFO_UNLIMITED("FakeBackend ExistsKey path={} hit={}", path.string(), exists ? "true" : "false");
+    }
+    return exists;
 }
 
 Status FakeTransProvider::CompleteStore(NodeId nodeId, const std::uint32_t* request,

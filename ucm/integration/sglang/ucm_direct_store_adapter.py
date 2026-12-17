@@ -825,6 +825,14 @@ class UcmDirectStoreAdapter:
             )
             if suffix is not None:
                 store_config["unique_id"] += f"_{suffix}"
+                kv_ns_ids = store_config.get("kv_ns_ids")
+                if self.store_pipeline == "ASU" and isinstance(kv_ns_ids, dict):
+                    logger.info(
+                        "UCM ASU Store group=%s suffix=%s namespace=%s",
+                        store_group,
+                        suffix,
+                        kv_ns_ids.get(suffix),
+                    )
             store_config["tensor_layout"] = "sglang_l1"
             store_config["tensor_size_list"] = tensor_size_list
             # CacheStore treats a scalar tensor_size as higher priority than
