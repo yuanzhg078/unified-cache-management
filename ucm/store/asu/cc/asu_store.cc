@@ -37,6 +37,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <unistd.h>
 #include "kv_client.h"
 #include "kv_metrics/ucm_metrics_backend.h"
 #include "logger/logger.h"
@@ -449,7 +450,11 @@ private:
     {
         std::lock_guard<std::mutex> lock(sharedClientMu);
         client = sharedClient.lock();
-        if (client) { return Status::OK(); }
+        if (client) {
+            UC_INFO("ASU KvClient reused pid={} namespace={} client={}", ::getpid(), kvns_,
+                    static_cast<const void*>(client.get()));
+            return Status::OK();
+        }
 
         auto created = CreateClient(config);
         auto asuConfig = BuildKvClientConfig(config);
@@ -466,6 +471,8 @@ private:
             delete client;
         });
         sharedClient = client;
+        UC_INFO("ASU KvClient created pid={} namespace={} client={}", ::getpid(), kvns_,
+                static_cast<const void*>(client.get()));
         return Status::OK();
     }
 
