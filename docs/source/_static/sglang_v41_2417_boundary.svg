@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 478" width="1000" height="478" role="img" aria-labelledby="title desc">
+<title id="title">P9 为什么整页重算</title>
+<desc id="desc">末尾 128 个 token 跨过 P9 与 P10 的边界，整页对齐又多算 241 个。</desc>
+<style>text{font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#18354b}</style>
+<rect width="1000" height="478" rx="16" fill="#f6f9fc"/>
+<text x="36" y="43" font-size="26" font-weight="700" text-anchor="start" style="fill:#18354b">为什么 P9 整页都要重算？</text>
+<text x="964" y="42" font-size="17" font-weight="500" text-anchor="end" style="fill:#18354b">输入 2417   /   页长 256   /   尾窗 128</text>
+<rect x="38" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="84" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P1</text>
+<rect x="134" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="180" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P2</text>
+<rect x="230" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="276" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P3</text>
+<rect x="326" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="372" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P4</text>
+<rect x="422" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="468" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P5</text>
+<rect x="518" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="564" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P6</text>
+<rect x="614" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="660" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P7</text>
+<rect x="710" y="72" width="92" height="45" rx="6" fill="#b5e5dc"/>
+<text x="756" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P8</text>
+<rect x="806" y="72" width="92" height="45" rx="6" fill="#fbd6b5"/>
+<text x="852" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P9</text>
+<rect x="902" y="72" width="42" height="45" rx="6" fill="#fbd6b5"/>
+<text x="923" y="101" font-size="17" font-weight="650" text-anchor="middle" style="fill:#18354b">P10</text>
+<text x="38" y="145" font-size="18" font-weight="650" text-anchor="start" style="fill:#18354b">前 8 页复用，共 2048 tokens</text>
+<text x="948" y="145" font-size="17" font-weight="650" text-anchor="end" style="fill:#18354b">剩余 369 tokens</text>
+<text x="36" y="195" font-size="20" font-weight="700" text-anchor="start" style="fill:#18354b">放大 P9 和 P10 已填部分</text>
+<text x="964" y="195" font-size="15" font-weight="500" text-anchor="end" style="fill:#18354b">按 token 数等比例绘制</text>
+<rect x="38" y="248" width="602.5" height="58" rx="0" fill="#fde6b4"/>
+<rect x="640.5" y="248" width="37.5" height="58" rx="0" fill="#f5ac94"/>
+<rect x="678" y="248" width="282.5" height="58" rx="0" fill="#f5ac94"/>
+<path d="M678 243 L678 315" stroke="#526c80" stroke-width="1.6" fill="none"/>
+<text x="339" y="284" font-size="19" font-weight="650" text-anchor="middle" style="fill:#18354b">P9 前 241 个</text>
+<text x="819" y="284" font-size="18" font-weight="650" text-anchor="middle" style="fill:#18354b">P10 已填 113 个</text>
+<text x="659" y="234" font-size="16" font-weight="650" text-anchor="middle" style="fill:#18354b">P9 末 15 个</text>
+<path d="M659 238 L659 261" stroke="#526c80" stroke-width="1.6" fill="none"/>
+<text x="38" y="331" font-size="16" font-weight="500" text-anchor="start" style="fill:#18354b">2049</text>
+<text x="634" y="331" font-size="16" font-weight="500" text-anchor="end" style="fill:#18354b">2289</text>
+<text x="685" y="331" font-size="16" font-weight="500" text-anchor="start" style="fill:#18354b">2305</text>
+<text x="960" y="331" font-size="16" font-weight="500" text-anchor="end" style="fill:#18354b">2417</text>
+<rect x="38" y="348" width="602.5" height="4" rx="0" fill="#b5740f"/>
+<text x="339.25" y="381" font-size="18" font-weight="650" text-anchor="middle" style="fill:#b5740f">整页对齐多算 241 个</text>
+<rect x="640.5" y="348" width="320" height="4" rx="0" fill="#b64d32"/>
+<text x="800.5" y="381" font-size="18" font-weight="650" text-anchor="middle" style="fill:#b64d32">尾窗预留 128 个</text>
+<rect x="36" y="402" width="928" height="55" rx="6" fill="#e4edf6"/>
+<text x="500" y="437" font-size="19" font-weight="650" text-anchor="middle" style="fill:#18354b">P9 结束于 2304，超过复用上限 2289。最后可选的整页边界是 P8 的 2048。</text>
+
+</svg>

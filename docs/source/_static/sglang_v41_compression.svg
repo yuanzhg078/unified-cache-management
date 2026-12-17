@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 248" width="960" height="248" role="img" aria-labelledby="title desc">
+<title id="title">C1 和 C2 的 token 配对</title>
+<desc id="desc">C1 为每个 token 存一行，C2 将相邻两个 token 加权合为一行。</desc>
+<style>
+text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc}
+.ink{fill:#182941}
+.muted{fill:#475970}
+.box{fill:#e9eef5}
+.rule{stroke:#afbed1}
+.blue{fill:#195aa9}.blueline{stroke:#195aa9}
+.bluebg{fill:#e0edff}
+.green{fill:#08745c}.greenline{stroke:#08745c}
+.greenbg{fill:#d7f5eb}
+.purple{fill:#6844ac}.purpleline{stroke:#6844ac}
+.purplebg{fill:#eee7ff}
+@media (prefers-color-scheme:dark){
+.bg{fill:#192230}
+.ink{fill:#f2f6fc}
+.muted{fill:#bfcee1}
+.box{fill:#293547}
+.rule{stroke:#647690}
+.blue{fill:#a0caff}.blueline{stroke:#a0caff}
+.bluebg{fill:#213e61}
+.green{fill:#80e6c6}.greenline{stroke:#80e6c6}
+.greenbg{fill:#16473f}
+.purple{fill:#d1baff}.purpleline{stroke:#d1baff}
+.purplebg{fill:#392e56}
+}
+</style>
+<rect x="1" y="1" width="958" height="246" rx="14" class="bg"/>
+<text x="28" y="47" class="ink" font-size="19" font-weight="600" text-anchor="start">输入</text>
+<rect x="104" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="148" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T0</text>
+<rect x="200" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="244" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T1</text>
+<rect x="296" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="340" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T2</text>
+<rect x="392" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="436" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T3</text>
+<rect x="488" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="532" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T4</text>
+<rect x="584" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="628" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T5</text>
+<rect x="680" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="724" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T6</text>
+<rect x="776" y="18" width="88" height="44" rx="7" class="box"/>
+<text x="820" y="47" class="ink" font-size="18" font-weight="600" text-anchor="middle">T7</text>
+<text x="931" y="47" class="ink" font-size="17" font-weight="600" text-anchor="end">8 个</text>
+<text x="28" y="105" class="green" font-size="19" font-weight="600" text-anchor="start">C1</text>
+<rect x="104" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="148" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV0</text>
+<rect x="200" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="244" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV1</text>
+<rect x="296" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="340" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV2</text>
+<rect x="392" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="436" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV3</text>
+<rect x="488" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="532" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV4</text>
+<rect x="584" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="628" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV5</text>
+<rect x="680" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="724" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV6</text>
+<rect x="776" y="76" width="88" height="44" rx="7" class="greenbg"/>
+<text x="820" y="105" class="green" font-size="18" font-weight="600" text-anchor="middle">KV7</text>
+<text x="931" y="105" class="green" font-size="17" font-weight="600" text-anchor="end">8 行</text>
+<text x="28" y="163" class="purple" font-size="19" font-weight="600" text-anchor="start">C2</text>
+<rect x="104" y="134" width="184" height="44" rx="7" class="purplebg"/>
+<text x="196" y="163" class="purple" font-size="18" font-weight="600" text-anchor="middle">KV01</text>
+<rect x="296" y="134" width="184" height="44" rx="7" class="purplebg"/>
+<text x="388" y="163" class="purple" font-size="18" font-weight="600" text-anchor="middle">KV23</text>
+<rect x="488" y="134" width="184" height="44" rx="7" class="purplebg"/>
+<text x="580" y="163" class="purple" font-size="18" font-weight="600" text-anchor="middle">KV45</text>
+<rect x="680" y="134" width="184" height="44" rx="7" class="purplebg"/>
+<text x="772" y="163" class="purple" font-size="18" font-weight="600" text-anchor="middle">KV67</text>
+<text x="931" y="163" class="purple" font-size="17" font-weight="600" text-anchor="end">4 行</text>
+<text x="480" y="221" class="muted" font-size="18" font-weight="600" text-anchor="middle">C2 的每一行由相邻两个 token 加权合成，行宽保持不变。</text>
+</svg>
