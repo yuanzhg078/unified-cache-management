@@ -382,6 +382,64 @@ class LayoutPreparationTest(unittest.TestCase):
             config = factory.create_connector.call_args.args[1]
             self.assertRegex(config["unique_id"], r"^[0-9a-f]{32}_swa1$")
 
+    def test_glm53_flash_asu_namespaces(self):
+        def pool(group, name, sizes, layer):
+            return adapter_module.UcmPoolMetadata(
+                name=f"{group}:{name}",
+                pool_name=name,
+                source_pool="mamba" if name == "mamba" else "kv",
+                store_group=group,
+                page_size=1 if name == "mamba" else 256,
+                layer_schemas=((layer, tuple((size, 0) for size in sizes)),),
+                device_buffers=((100, 4096),),
+            )
+
+        pools = [
+            pool("kv_24x1", "kv", (16,), 3),
+            pool("kv_24x1", "indexer", (8,), 3),
+            pool("mamba_48x1", "mamba", (32, 16), 0),
+        ]
+        packed = [
+            pool("kv_48x1", "kv", (16, 16), 43),
+            pool("kv_48x1", "indexer", (8, 8), 43),
+        ]
+        rules = {"dsa": "100", "dsamtp": "101", "mamba": "102"}
+        expected = {"kv_24x1": "_dsa", "kv_48x1": "_dsamtp", "mamba_48x1": "_mamba"}
+        for ns, extra in ((rules, []), (rules, packed), ("100", []), (None, [])):
+            with (
+                self.subTest(ns=ns, packed=bool(extra)),
+                patch.object(
+                    adapter_module, "UcmConnectorFactoryV1", create=True
+                ) as factory,
+                patch.object(Path, "mkdir"),
+            ):
+                config = {"store_pipeline": "ASU", "storage_backends": "/mnt/ucm-cache"}
+                if ns is not None:
+                    config["kv_ns_ids"] = ns
+                adapter = adapter_module.UcmDirectStoreAdapter(
+                    connector_name="UcmPipelineStore",
+                    module_path=None,
+                    store_config=config,
+                    identity={},
+                )
+                adapter.register_device_pools(pools + extra)
+                ids = set()
+                for call in factory.create_connector.call_args_list:
+                    registered = call.args[1]
+                    self.assertEqual(registered.get("kv_ns_ids"), ns)
+                    group = Path(registered["storage_backends"][0]).name
+                    suffix = expected[group]
+                    uid = registered["unique_id"]
+                    self.assertRegex(
+                        uid, r"^[0-9a-f]{32}" + (suffix if ns == rules else "") + "$"
+                    )
+                    ids.add(uid)
+                self.assertEqual(len(ids), 3 if extra else 2)
+                if extra:
+                    adapter._store_config["kv_ns_ids"] = dict(rules, dsamtp="100")
+                    with self.assertRaisesRegex(ValueError, "Duplicate ASU namespace"):
+                        adapter.register_device_pools(pools + extra)
+
     def test_registered_backend_paths_use_group_names(self):
         adapter = self.adapter()
         del adapter._ensure_store_schema

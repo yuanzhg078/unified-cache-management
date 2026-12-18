@@ -627,6 +627,9 @@ class UcmDirectStoreAdapter:
         )
         self._backend_paths_by_group = self._prepare_backend_paths(by_group)
 
+        ns_ids = self._store_config.get("kv_ns_ids")
+        use_asu_namespaces = self.store_pipeline == "ASU" and isinstance(ns_ids, dict)
+        glm_namespaces: set[str] = set()
         for prepared in prepared_groups:
             group = prepared.group
             members = prepared.members
@@ -646,6 +649,26 @@ class UcmDirectStoreAdapter:
                 )
                 pool_names = {member.pool_name for member in members}
                 suffix = self._store_suffix(pool_names, prepared.layer_tensor_size_list)
+                if use_asu_namespaces and pool_names in ({"mamba"}, {"kv", "indexer"}):
+                    if pool_names == {"mamba"}:
+                        suffix = "mamba"
+                    else:
+                        # Packed NextN adds a draft tensor to both KV and indexer.
+                        suffix = (
+                            "dsamtp"
+                            if len(prepared.layer_tensor_size_list) > 2
+                            else "dsa"
+                        )
+                    namespace = ns_ids.get(suffix)
+                    if not isinstance(namespace, str) or not namespace:
+                        raise ValueError(
+                            f"Expected a nonempty string for kv_ns_ids.{suffix}"
+                        )
+                    if namespace in glm_namespaces:
+                        raise ValueError(
+                            f"Duplicate ASU namespace {namespace} for {group}"
+                        )
+                    glm_namespaces.add(namespace)
                 if suffix is not None:
                     if suffix in suffixes:
                         raise ValueError(f"Duplicate Store suffix {suffix} for {group}")

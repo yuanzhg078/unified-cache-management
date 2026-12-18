@@ -134,6 +134,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
     created from the UCM configuration.
     """
 
+    _trace_io = False
+
     def __init__(
         self,
         server_args: Any,
@@ -144,6 +146,8 @@ class UcmDirectLinker(UnifiedCacheLinker):
         forward_stream: Any = None,
         adapter: UcmDirectStoreAdapter | None = None,
     ):
+        import os
+
         del server_args
         self._metrics_logger = None
         self._metrics_enabled = False
@@ -199,12 +203,22 @@ class UcmDirectLinker(UnifiedCacheLinker):
             self._tp_rank = torch.distributed.get_rank(group=tp_group)
             self._tp_size = torch.distributed.get_world_size(group=tp_group)
         self._lookup_owner = True
+        self._trace_io = self._tp_rank == 0 and os.getenv("UCM_LINKER_TRACE") == "1"
         self._dump_ranks = (0,) if self.pool_group.rank_replicated else (self._tp_rank,)
         self._log_pool_topology()
         try:
             self.adapter = adapter or self._create_adapter(params, extra_config)
             self._init_metrics(params, extra_config)
             self.adapter.register_device_pools(self._pool_metadata())
+            if self._trace_io:
+                for bundle in self._bundles:
+                    logger.info(
+                        "[UCM Linker] layout group=%s pools=%s layers=%s tensor_bytes=%s",
+                        bundle.name,
+                        tuple(str(entry.name) for entry in bundle.entries),
+                        bundle.layers,
+                        bundle.tensor_size_list,
+                    )
             self._select_store_ranks(tp_group, self._attn_cp_size)
             self.layer_done_counter = LayerWiseLoadCounter(self.num_layers)
             if PoolName.MAMBA in self.pools:
@@ -787,6 +801,15 @@ class UcmDirectLinker(UnifiedCacheLinker):
         self._lookup_progress.move_to_end(rid)
         if len(self._lookup_progress) > _LOOKUP_PROGRESS_MAX_REQUESTS:
             self._lookup_progress.popitem(last=False)
+        if self._trace_io:
+            hits = result[-1] if result else 0
+            logger.info(
+                "[UCM Linker] LOOKUP rid=%s query_pages=%d hit_pages=%d hit_tokens=%d",
+                rid,
+                len(page_keys),
+                hits,
+                hits * self.page_size,
+            )
         return result
 
     @_record_interface_duration
@@ -1034,6 +1057,14 @@ class UcmDirectLinker(UnifiedCacheLinker):
                                     "load_layer_duration_ms",
                                     timing_key=drain_layer,
                                 )
+                    if self._trace_io and page_transfers:
+                        logger.info(
+                            "[UCM Linker] GET completed batch=%d prefetch=%s requests=%d group_pages=%s",
+                            counter_index,
+                            prefetch,
+                            len(pending),
+                            [(t.store_group, len(t.page_keys)) for t in page_transfers],
+                        )
                 except BaseException as error:
                     landed = False
                     if not prefetch:
@@ -1256,6 +1287,13 @@ class UcmDirectLinker(UnifiedCacheLinker):
 
             while in_flight and in_flight[0].result is not None:
                 pending = in_flight.popleft()
+                if self._trace_io and pending.transfers:
+                    logger.info(
+                        "[UCM Linker] PUT node=%d success=%s group_pages=%s",
+                        pending.sequence,
+                        pending.result,
+                        [(t.store_group, len(t.page_keys)) for t in pending.transfers],
+                    )
                 self._offload_results.put(pending.result)
                 self._offload_queue.task_done()
             if not in_flight:
