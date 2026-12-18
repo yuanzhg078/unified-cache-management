@@ -293,6 +293,15 @@ class LoadWorkerTest(unittest.TestCase):
         self.assertIs(obj._offload_queue.get()[1], ready_events)
         self.assertEqual(streams, [obj.forward_stream, obj.forward_stream])
 
+    def test_transfer_ready_named_events(self):
+        obj = object.__new__(linker_module.UcmDirectLinker)
+        indices, forward = object(), object()
+        ready = collections.namedtuple("TransferReady", "indices_ready forward_done")
+        for done, expected in ((None, [indices]), (forward, [indices, forward])):
+            with self.subTest(forward_stream=done is not None):
+                obj.record_transfer_ready = lambda: ready(indices, done)
+                self.assertEqual(obj._record_transfer_events(), expected)
+
     def test_legacy_transfer_ready_without_forward_stream(self):
         obj = object.__new__(linker_module.UcmDirectLinker)
         obj._metrics_enabled = False
