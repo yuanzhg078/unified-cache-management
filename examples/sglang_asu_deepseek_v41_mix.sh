@@ -13,6 +13,11 @@ ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu_deepseek_v41.yaml"}
 log_dir=${LOG_DIR:-/home/z00591349/logs}
 log_file=${LOG_FILE:-}  # Use '-' for stdout only.
 
+# Persistent JIT caches and reduced DeepGEMM warmup for repeated launches.
+export SGLANG_CACHE_DIR="${SGLANG_CACHE_DIR:-/home/cache}"
+export SGLANG_JIT_DEEPGEMM_FAST_WARMUP="${SGLANG_JIT_DEEPGEMM_FAST_WARMUP:-1}"
+export SGLANG_DG_USE_NVRTC="${SGLANG_DG_USE_NVRTC:-0}"
+
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}
 # DSpark draft metadata calls seq_lens.tolist() during graph capture.
 export SGLANG_ENABLE_METADATA_GLUE_GRAPH=0
@@ -75,6 +80,8 @@ esac
 launch_cmd+=("$@")
 
 if [[ ${DRY_RUN:-0} == 1 ]]; then
+  printf 'SGLANG_CACHE_DIR=%q SGLANG_JIT_DEEPGEMM_FAST_WARMUP=%q SGLANG_DG_USE_NVRTC=%q ' \
+    "$SGLANG_CACHE_DIR" "$SGLANG_JIT_DEEPGEMM_FAST_WARMUP" "$SGLANG_DG_USE_NVRTC"
   printf 'SGLANG_ENABLE_METADATA_GLUE_GRAPH=%q ' "$SGLANG_ENABLE_METADATA_GLUE_GRAPH"
   printf 'CUDA_VISIBLE_DEVICES=%q ENABLE_UCM_PATCH=%q ' "$CUDA_VISIBLE_DEVICES" "$ENABLE_UCM_PATCH"
   printf '%q ' "${launch_cmd[@]}"
@@ -82,6 +89,7 @@ if [[ ${DRY_RUN:-0} == 1 ]]; then
   exit 0
 fi
 
+mkdir -p -- "$SGLANG_CACHE_DIR"
 if [[ $log_file == - ]]; then
   exec "${launch_cmd[@]}"
 fi
