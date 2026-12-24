@@ -1,0 +1,1615 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KV Cache · SGLang / UCM / vLLM</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#182d45;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1120px;margin:auto;padding:32px 20px}header,nav,.opts,.stats,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}b{color:#087d76}h1{font-size:30px;margin:5px 0 16px}h2{font-size:18px;margin:0 0 12px}small,footer{color:#526783;font-size:13px}button{font:inherit;cursor:pointer;color:inherit;background:white;border:1px solid #ced8e3;border-radius:9px;padding:8px 17px}button:hover{border-color:#087d76}button[aria-pressed=true]{background:#18334f;color:white}section,.stats div{background:white;border:1px solid #dbe4ee;border-radius:15px;padding:20px;margin-top:16px}.opts{gap:12px 26px}input{accent-color:#047e76;width:17px;height:17px;vertical-align:middle}label{cursor:pointer}code{display:block;color:#506780;overflow-wrap:anywhere;margin-top:10px;font-size:13px}.stats div{flex:1;min-width:125px;padding:12px 18px}.stats strong{display:block;font:600 29px/1.4 Consolas,monospace}.stats div:last-child{background:#123e48;color:white}.grid{display:grid;grid-template-columns:repeat(13,1fr);gap:6px;margin:16px 0}.cell{background:#f1f5fa;border:1px solid transparent;padding:6px 0;font:14px Consolas,monospace}.cell.active{border-color:#173c54;box-shadow:0 0 0 1px #173c54}.bars{display:flex;gap:2px;margin:7px 4px 0;height:6px}.bars i{flex:1;border-radius:2px}.legend{font-size:13px}em{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}aside{background:#eaf6f4;padding:12px 16px;border-radius:9px}table{border-collapse:collapse;width:100%;text-align:left}td,th{padding:10px;border-bottom:1px solid #e4eaf1}th{font-size:13px;color:#526783}td:first-child{width:26%}td:last-child,th:last-child{text-align:right;width:18%}footer{margin:20px 0}.warn{color:#91430d;background:#fff2df;padding:14px}p{margin:10px 0 0}
+@media(max-width:720px){.grid{grid-template-columns:repeat(6,1fr)}main{padding:16px 10px}section{padding:13px}td,th{padding:7px 4px;font-size:13px}nav button{flex:auto;padding:7px;font-size:13px}.stats{gap:5px}.stats div{min-width:90px;padding:8px;font-size:12px}.stats strong{font-size:23px}}
+.mode{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px}.mode button{padding:5px 12px;font-size:14px}
+#basis{display:block;margin:8px 0}.bars{height:9px;overflow:hidden;border-radius:3px;background:#e1e8f0}.scaled .bars{gap:0}.scaled .bars i{border-radius:0}
+#tip{position:fixed;z-index:10;pointer-events:none;background:#142e45;color:white;border-radius:12px;padding:13px 16px;box-shadow:0 6px 25px #142e4533;width:min(310px,95vw);font-size:14px}
+.amount{display:flex;justify-content:space-between;gap:10px;font-variant-numeric:tabular-nums}.amount:last-child{border-top:1px solid #94aabb70;margin-top:6px;padding-top:6px;font-weight:bold}
+#detail .amount{max-width:400px}.cell:focus-visible{outline:2px solid #047e76}
+.storegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:12px;margin-top:14px}
+.storecard{border:1px solid #d6e2eb;border-radius:10px;padding:14px;background:#f8fbfd}
+.storecard header{gap:4px}.storecard code{margin:2px 0 8px;color:#506780}.storecard .legend{gap:4px 12px;margin-bottom:6px}
+.storecard small{display:block;margin-top:6px}.storecard strong{color:#075f59}
+#tip .which{font-size:12px;color:#a4e6dd}.which{font-size:13px;color:#16625f;margin:3px 0}
+@media(max-width:720px){.stats{display:grid;grid-template-columns:1fr 1fr}.stats div{margin-top:5px}.stats div:last-child{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:8px 14px}}
+.mapping{overflow-x:auto;margin-top:10px}.mapping svg{display:block;width:100%;min-width:760px}
+.native td:first-child{width:30%}.native td:last-child,.native th:last-child{width:12%}
+.native code{margin:0;color:#15465f;font-weight:bold;overflow-wrap:normal}
+.native td{vertical-align:top}.native small{display:block}.native .legend{gap:4px 12px}
+summary{font-weight:600;cursor:pointer;color:#345571}
+.flowgroup{cursor:pointer}.flowgroup:hover rect,.flowgroup:focus rect{stroke:#067d75;stroke-width:2}
+.flowgroup:focus{outline:none}.flowgroup:hover path,.flowgroup:focus path{stroke:#047d75;stroke-width:3}
+@media(max-width:720px){.native thead{display:none}.native tr{display:grid;grid-template-columns:1fr auto;padding:7px 0;border-bottom:1px solid #dbe4ee}.native td,.native td:first-child,.native td:last-child{border:0;width:auto;grid-column:1/-1}.native td:first-child{grid-column:1}.native td:last-child{grid-column:2;grid-row:1}.native td:last-child:after{content:' 片段'}.native td:nth-child(2):before{content:'主模型层号　'}}
+.framework{display:flex;gap:20px;border-bottom:1px solid #cbd7e3;margin:14px 0 0}
+.framework button{border:0;border-radius:0;padding:9px 2px;background:transparent;color:#526783;border-bottom:3px solid transparent;font-weight:600}
+.framework button[aria-pressed=true]{color:#04776d;border-bottom-color:#04776d;background:transparent}
+.vcontrols{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0 10px}
+.vcontrols label{font-size:13px;color:#526783;flex:1 1 135px;min-width:0}
+.vcontrols input,.vcontrols select{display:block;border:1px solid #c7d6e2;border-radius:8px;padding:8px;width:100%;font-size:15px;color:#18334f;background:white;height:41px;margin-top:4px}
+.vparams h2,.vtotal h2{margin:0}#quick{gap:7px;color:#617489}#quick button{font-size:12px;padding:3px 12px}
+.vtotal{background:#14354a;color:white;border:none}.vtotal small{color:#c0d6e4}.vtotal strong{font:600 30px/1.4 Consolas,monospace}
+.vtrack{display:flex;height:18px;overflow:hidden;border-radius:6px;margin:14px 0}.vtrack span{transition:width .18s ease-out}
+.vtotal .legend{gap:6px 20px}.vtotal .legend span{font-variant-numeric:tabular-nums}.vtotal em{vertical-align:middle}
+.vsteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px;margin:14px 0}
+.vsteps div{background:#f1f6fb;border-radius:10px;padding:12px}.vsteps code{margin:4px 0;color:#164666;font-size:14px}
+.vtable td,.vtable th{width:auto;text-align:left;vertical-align:top}.vtable td:last-child,.vtable th:last-child{text-align:right}
+.vtable td:first-child{width:21%}.vtable td:nth-child(2){width:36%}.vtable small{display:block}.vtable td{font-variant-numeric:tabular-nums}
+.vtable code{color:#18334f;margin:0;font-size:14px}.vtable tr:hover{background:#f7fafc}
+#vresult aside{margin-top:16px}#vresult details{margin-top:14px}
+@media(max-width:720px){
+.framework{gap:12px}.framework button{font-size:13px}
+.vtable thead{display:none}.vtable tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:10px 0;border-bottom:1px solid #cad8e3;gap:6px}
+.vtable td,.vtable td:first-child,.vtable td:nth-child(2){display:block;width:auto;border:0;padding:0}
+.vtable td:nth-child(2),.vtable td:nth-child(3){grid-column:1/-1}.vtable td:last-child{grid-column:2;grid-row:1}
+.vtotal strong{font-size:25px}.vtotal .legend{display:grid;grid-template-columns:1fr 1fr}
+}
+.storemath{border-top:1px solid #dbe4ee;margin-top:10px;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.9}
+#sgFormula .v4sizes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:10px}
+#sgFormula .v4sizes div{border-left:3px solid #087d76;padding:5px 12px}
+#sgFormula .v4sizes div+div{border-color:#4264cf}
+#sgFormula .v4sizes code{margin:3px 0;font-size:14px;color:#18334f}
+#sgFormula .v4sizes small{display:block}
+#sgFormula details{margin-top:12px}
+.sourceSteps{list-style:none;counter-reset:step;padding:0;margin:10px 0}
+.sourceSteps li{counter-increment:step;display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,1fr);gap:12px;padding:16px 0;border-top:1px solid #dbe4ee}
+.sourceSteps li:before{content:counter(step);border-radius:50%;background:#e1f3ee;color:#075f59;font-weight:600;text-align:center;line-height:28px;height:28px}
+.sourceSteps p{margin:4px 0;font-size:14px}
+.sourceSteps code{margin:0 0 5px;padding:9px 12px;background:#f1f5fa;color:#18334f;border-radius:7px;white-space:pre-wrap;line-height:1.6}
+.sourceSteps small{display:block;overflow-wrap:anywhere;font-size:12px}
+.sourceSteps b{font-variant-numeric:tabular-nums}
+@media(max-width:850px){.sourceSteps li{grid-template-columns:28px minmax(0,1fr);gap:6px 10px}.sourceSteps li div:last-child{grid-column:2}}
+@media(max-width:720px){
+ #sgFormula td:nth-child(3):before{content:'SGLang 原始大小　'}
+ #sgFormula td:last-child:before{content:'ASU 占用　'}
+}
+.a5basis{border-left:3px solid #087d76;background:#f3f8fa;margin:14px 0;padding:9px 14px;font-size:14px}
+.a5basis p{margin:4px 0}.a5basis b{margin-right:12px}.a5basis p:last-child b{color:#925300}
+.sourceJump{display:block;margin-top:6px;color:#076b66;font-size:13px;border:0;background:transparent;padding:2px 0;text-decoration:underline;text-underline-offset:3px}
+.sourceSteps li{scroll-margin:24px}.sourceSteps li:focus{outline:2px solid #218279;outline-offset:3px;border-radius:6px;background:#f2faf8}
+#vresult .sourceGuide{margin-top:16px}
+.a5pool{border-left:4px solid #087d76}.a5pool header b{font-size:22px}.a5pool small{display:block;margin-top:8px}
+@media(max-width:640px){.framework{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.framework button{line-height:1.4}}
+.readmath{margin:12px 0;padding:11px 14px;border-radius:9px;background:#f2f7fb;font-size:14px}
+.readmath small{display:block;margin-top:3px}.readmath span{color:#94a7b4}
+.mathcaption{font-size:13px;color:#45617a;margin-bottom:5px}
+.a5trace{overflow-wrap:anywhere;font-size:13px;line-height:1.55}
+.a5trace>div+div{margin-top:8px}
+.a5trace b{color:#405b78;font-weight:600}
+.a5trace code,.vtable .a5trace code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 Consolas,monospace;color:#193853}
+.a5trace>div:last-child code:last-child{color:#006f69;font-weight:bold}
+.a5block{background:#f1f6fb;padding:10px 14px;border-radius:9px;margin:14px 0}
+.mathline{display:grid;grid-template-columns:3.4em 1fr;gap:6px;align-items:baseline;font-size:13px;color:#526783}
+.mathline code{font:14px/1.7 Consolas,monospace;overflow-wrap:break-word}.mathline strong{font-weight:600;white-space:nowrap}
+.mathline:last-of-type span,.mathline:last-of-type strong{color:#006f69;font-weight:600}
+.vtable details.operands,#vresult .vtable details.operands{margin:5px 0 0;font-size:13px}
+.operands summary{color:#086b70;width:fit-content;padding:2px 0}
+.operands summary:hover{text-decoration:underline}
+.operands dl{margin:6px 0 0;padding:4px 12px;border-radius:9px;background:#eff6f7}
+.operands dl div{padding:6px 0}.operands dl div+div{border-top:1px solid #d7e6e9}
+.operands dt{font-weight:600}.operands dt b{margin-left:4px}
+.operands dd{margin:1px 0;color:#415a71}
+@media(min-width:721px){.vtable td:first-child{width:17%}.vtable td:nth-child(2){width:48%}.vtable td:nth-child(3){width:18%}}
+@media(max-width:720px){.mathline code{font-size:13px}.readmath span{display:block;height:0;overflow:hidden}.vtable tr{padding:15px 0}.readmath{font-size:13px}}
+.precision{border:0;margin:15px 0 0;padding:0;min-width:0}
+.precision legend{padding:0;font-weight:600;font-size:14px}
+.precision legend small{font-weight:400;margin-left:10px}
+.prec-row{display:grid;grid-template-columns:minmax(155px,.88fr) repeat(var(--cols),minmax(0,1fr));align-items:center;gap:8px 12px;padding:9px 13px;font-size:14px;line-height:1.5;border:1px solid #dbe4ee;border-radius:9px}
+.prec-row+.prec-row{margin-top:5px}
+.prec-head{font-size:13px;color:#526783;border-color:transparent;padding-top:7px;padding-bottom:0}
+.prec-name{display:flex;align-items:center;gap:8px;font-weight:600}
+.prec-name input{margin:0;flex:none}
+.prec-row small{display:block;font-size:12px}
+.prec-val{font-weight:600}.prec-key{display:none}
+label.prec-row:hover{border-color:#56aaa0}
+label.prec-row:has(:checked){background:#eef9f7;border-color:#17877e}
+label.prec-row:has(:checked) .prec-name{color:#056e66}
+label.prec-row:focus-within{outline:2px solid #187a9e;outline-offset:1px}
+.prec-note{display:block;margin-top:6px}
+@media(max-width:780px){
+.prec-head{display:none}.prec-row{grid-template-columns:1fr;padding:10px 12px;gap:5px}
+.prec-key{display:block;color:#526783;font-size:13px;flex:0 0 max(105px,32%)}
+.prec-cell{display:flex;gap:0 6px;align-items:baseline;flex-wrap:wrap}
+.prec-cell small{margin-left:auto}.prec-name{padding-bottom:4px;border-bottom:1px solid #cfdfe5}
+.precision legend small{margin:2px 0 0;display:block}
+}
+
+#sgPages{scroll-margin-top:12px;font-variant-numeric:tabular-nums}
+#sgPages .legend{color:#526783;margin-bottom:10px}
+#sgPages h2{margin:0}
+#sgPages header{margin-bottom:10px}
+#sgPages .legend i{display:inline-block;width:14px;height:12px;border-radius:3px;margin-right:4px}
+#sgPages th,#sgPages td{width:auto;text-align:left}
+#sgPages thead{background:#f4f7fb}
+#sgPages tbody th{font-size:15px;color:#18334f}
+#sgPages tbody tr:hover{background:#f7fafc}
+#sgPages small{display:block;font-weight:400}
+#sgPages .bar{display:flex;align-items:center;gap:5px}
+#sgPages .bar span{min-width:38px;text-align:center;border-radius:5px;font:600 14px/28px "Segoe UI",sans-serif}
+#sgPages .kv{background:#d5f1ed;color:#00675e}
+#sgPages .ix{background:#e1e8ff;color:#2f4cad}
+#sgPages .arrow{color:#73869d}
+#sgPages .tip{padding:10px 14px;margin:14px 0 20px;border-left:3px solid #168a80;background:#f0f8f8;font-size:14px}
+#sgPages .ratio-figure{margin:18px 0 0}
+#sgPages .ratio-figure figcaption{display:flex;gap:4px 14px;align-items:baseline;flex-wrap:wrap;margin-bottom:10px;font-weight:600}
+#sgPages .ratio-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:14px}
+#sgPages .ratio-panel{padding:14px;border:1px solid #d9e4ef;border-radius:10px;background:#f8fafd;min-width:0}
+#sgPages .ratio-panel header{gap:4px 10px;font-weight:600}
+#sgPages .ratio-panel code{margin:0}
+#sgPages .ratio-line{display:grid;grid-template-columns:92px repeat(4,minmax(0,1fr));align-items:center;gap:5px;margin-top:6px;font-size:13px}
+#sgPages .ratio-line span{grid-column:span var(--span);border-radius:5px;text-align:center;padding:5px 0;font-weight:600}
+#sgPages .ratio-line .token{background:#e8eef5;color:#435874}
+#sgPages .ratio-panel small{margin-top:10px;color:#364f68}
+@media(max-width:520px){
+ #sgPages .ratio-panel{padding:10px 8px}
+ #sgPages .ratio-line{grid-template-columns:77px repeat(4,minmax(0,1fr));font-size:12px;gap:3px}
+}
+#sgPages strong{color:#006e68}
+#sgPages details{margin-top:14px;overflow-wrap:anywhere}
+#sgPages details code{background:#f4f7fb;padding:8px 12px;border-radius:6px;margin:6px 0}
+@media(max-width:900px){
+ #sgPages table,#sgPages tbody{display:block}
+ #sgPages thead{display:none}
+ #sgPages tr{display:grid;grid-template-columns:1fr 1fr;gap:7px 12px;padding:11px 0;border-top:1px solid #dce5ef}
+ #sgPages th,#sgPages td{padding:0;border:0}
+ #sgPages td:before{content:attr(data-label);display:block;color:#526982;font-size:12px}
+ #sgPages tbody th,#sgPages .diagram,#sgPages #sgPageMapping td:last-child{grid-column:1/-1}
+ #sgPages .bar span{min-width:32px}
+}
+/* Per-Store walkthrough. Shard cells show order, not proportional byte widths. */
+#sgShards{scroll-margin-top:12px;font-variant-numeric:tabular-nums}
+#sgShards h2,#sgShards h3{margin:0}
+#sgShards h3{font-size:16px}
+#sgShards .sh-tabs{display:flex;gap:7px;flex-wrap:wrap;margin:14px 0}
+.sh-tabs button{font-size:14px;padding:6px 13px}
+.sh-tabs button span{font-size:12px;margin-right:7px;opacity:.82}
+#sgShards button:focus-visible{outline:3px solid #1c8fca;outline-offset:2px}
+.sh-block{border-radius:12px;padding:15px;background:#f1f6fb}
+.sh-block header{gap:4px 12px}
+.sh-block code{margin:0}
+.sh-strip{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:5px;margin:11px 0 7px}
+.sh-strip button{min-width:0;border-radius:6px;padding:6px 1px;font-size:13px;line-height:1.3}
+.sh-strip button[aria-pressed=true]{background:#163b51;border-color:#163b51}
+.sh-mini{display:flex;margin:4px 3px 0;gap:2px;height:7px}
+.sh-mini i{flex:1;border-radius:2px;background:var(--ink)}
+.sh-caption{display:flex;justify-content:space-between;align-items:baseline;gap:4px 14px;flex-wrap:wrap}
+.sh-row{display:grid;grid-template-columns:minmax(0,1.25fr) 36px minmax(0,1fr) 36px minmax(0,1.12fr);align-items:stretch}
+.sh-top{margin:18px 0 8px}
+.sh-row .sh-arrow,.sh-register .sh-arrow{color:#7194a8;align-self:center;text-align:center;font-size:21px}
+.sh-rail{display:grid;gap:7px}
+.sh-box{display:flex;flex-direction:column;justify-content:center;gap:3px;position:relative;min-width:0;padding:10px 12px;border-radius:7px;background:var(--tint);border-left:4px solid var(--ink);overflow-wrap:anywhere}
+.sh-box strong{color:var(--ink);font-size:15px}
+.sh-box small{color:#435d74;line-height:1.45}
+.sh-pad{background:repeating-linear-gradient(-45deg,#f9daa0 0 3px,#ffefcf 3px 6px)}
+.sh-box .sh-pad{position:absolute;right:0;top:0;bottom:0;width:10px;border-radius:0 7px 7px 0}
+.sh-packed{display:flex;overflow:hidden;border-radius:7px;margin:12px 0 5px}
+.sh-packed span{background:var(--ink);color:white;text-align:center;font-size:13px;padding:6px 2px;flex:1;min-width:0;overflow-wrap:anywhere}
+.sh-packed i{width:12px}
+.sh-packed span+span{border-left:1px solid white}
+.sh-layout{margin-top:14px}
+.sh-layout .sh-pad{display:inline-block;width:16px;height:12px;vertical-align:middle}
+.sh-pages{display:flex;gap:3px}
+.sh-pages span{background:white;border:1px solid var(--ink);border-radius:4px;flex:1;min-width:0;font-size:12px;font-weight:600;color:var(--ink);text-align:center;padding:3px 0}
+.sh-box .sh-role{font-size:12px;letter-spacing:.3px;font-weight:600;color:#445e75}
+.sh-box.sh-offset{padding-right:18px}
+.sh-size{display:flex;gap:5px 22px;flex-wrap:wrap;margin:10px 0 0;font-size:14px}
+.sh-size code{margin:0;display:inline;color:#203e58}
+.sh-registration{border-top:1px solid #dbe5ee;margin-top:17px;padding-top:15px}
+.sh-register{display:grid;grid-template-columns:minmax(0,1.4fr) 32px minmax(0,1fr) 32px minmax(0,1fr);margin:9px 0}
+.sh-register>div{border:1px solid #d2e1eb;border-radius:8px;background:#f6f9fc;padding:9px 12px;overflow-wrap:anywhere}
+.sh-register>div:last-child{background:#ecf8f6;border-color:#cae7e1}
+.sh-register small,.sh-register strong{display:block}
+.sh-detail{margin-top:15px;overflow-wrap:anywhere}
+.sh-detail ol{padding-left:22px;margin:8px 0}
+.sh-detail li+li{margin-top:12px}
+.sh-detail code{background:#f3f7fa;border-radius:6px;padding:8px 10px;white-space:pre-wrap;color:#234965;margin:4px 0}
+@media(max-width:800px){
+ .sh-strip{grid-template-columns:repeat(var(--narrow),minmax(0,1fr))}
+ .sh-strip button{font-size:12px}
+ .sh-block{padding:11px}
+ .sh-rail{gap:14px}
+ .sh-row,.sh-register{grid-template-columns:minmax(0,1fr)}
+ .sh-row .sh-arrow,.sh-register .sh-arrow{line-height:24px;transform:rotate(90deg);justify-self:center}
+ .sh-box{padding:8px 10px}
+ .sh-box .sh-role{font-size:12px}
+ .sh-tabs button{padding:5px 9px;font-size:13px}
+ .sh-size{display:grid;gap:4px}
+ .sh-detail code{font-size:12px}
+}
+</style>
+<main>
+<header><b>UCM　/　KV CACHE</b><small id="version"></small></header>
+<h1>模型缓存与存储布局</h1>
+<nav><button id="glm52Tab">GLM-5.2 · DSA</button><button id="glm53Tab">GLM-5.3-Flash</button><button id="v41Tab">DeepSeek V4.1 Flash</button></nav>
+<div class="framework" aria-label="选择查看内容">
+<button id="sgTab" aria-pressed="true">SGLang → UCM 存储</button>
+<button id="ascTab" aria-pressed="false">vLLM Ascend · A5</button>
+<button id="vlTab" aria-pressed="false">vLLM · CUDA</button>
+</div>
+<div id="vllm" hidden>
+<section class="vparams">
+<header><div><h2>单请求缓存估算</h2><small>单个 rank · 主模型 · PP 1 / DCP 1 · PCP 1 · 关闭投机解码 · 按前缀未命中估算</small></div><button id="vReset">恢复示例</button></header>
+<div class="vcontrols">
+<label>序列长度（tokens）<input type="number" id="tokens" min="1" max="1048576" value="8192" step="1"></label>
+<label id="tpField">TP 大小<select id="tp"><option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option></select></label>
+<label id="stateField">每层 KDA 状态槽数<input id="copies" type="number" min="1" max="1024" value="1"></label>
+<label id="alignField">对齐粒度（tokens）<select id="align"><option>128</option><option>256</option></select></label>
+</div>
+<div id="quick" class="legend">常用长度 <button data-t="2048">2K</button><button data-t="8192">8K</button><button data-t="32768">32K</button><button data-t="131072">128K</button></div>
+<fieldset class="precision" id="format"></fieldset>
+</section>
+<div id="vresult" aria-live="polite"></div>
+<footer id="ascFoot" hidden>基于 vLLM Ascend 81ab92e04 的 950DT 示例。仅估算单请求的缓存数据与块池占用，未计入运行时预分配、额外保留块、模型权重和工作区。参数来自示例配置，未连接 NPU 实例。</footer>
+<footer id="cudaFoot">根据本地 vLLM 1c9ba07d4a 静态推算。按各层 Cache Spec 和选定页数求和，未计入跨组统一步长、额外预留块、工作区、权重或运行时分配策略。以实际启动日志和 KVCacheConfig 为准。</footer>
+</div>
+<div id="sglang">
+<section><div class="opts">
+<label><input id="link" type="checkbox" checked> External Linker</label>
+<label><input id="draft" type="checkbox"> <span id="draftName"></span></label>
+<label id="replayLabel"><input id="replay" type="checkbox"> Encoder SWA Replay</label>
+<button id="reset">恢复基线</button></div>
+<code id="flags"></code>
+<fieldset class="precision" id="sgPrecision"></fieldset></section>
+<div id="summary" aria-live="polite"></div>
+<div id="view"></div>
+<footer>按 SGLang DevicePoolEntry 的导出规则计算。默认使用示例数据，未连接运行实例。片段按每层每种导出数据各计一份，Indexer 含 Scale。KDA 按前缀边界保存快照。数字不代表每次请求的 I/O 次数、字节数或 Store 数量。<br>参数栏只显示相关选项，省略后端、资源预算和其他启动配置。</footer>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+// Index by cache configuration, independently of the displayed tab order.
+const tabs=[$('glm53Tab'),$('v41Tab'),$('glm52Tab')];
+let model=tabs.indexOf($('glm52Tab')),selected=0,mode=0;
+// vLLM cache specs only. SGLang uses DevicePoolEntry below.
+// A5 example branches from vllm-ascend 81ab92e04 and vLLM 1c9ba07d4a.
+// Each trace is recorded as its spec is built. Payload labels never drive page sizing.
+const torchSize={uint8:1,int8:1,float8_e4m3fn:1,bfloat16:2,float32:4};
+const get_dtype_size=dtype=>torchSize[dtype];
+const cdiv=(n,d)=>Math.ceil(n/d);
+const prod=shape=>shape.reduce((a,b)=>a*b,1);
+function get_sfa_qsfa_packed_head_dim(kv_lora_rank,qk_rope_head_dim,trace){
+ const tile_size=128;
+ const scale_metadata_bytes=Math.floor(kv_lora_rank/tile_size)*get_dtype_size('float32');
+ const packed=kv_lora_rank+qk_rope_head_dim*get_dtype_size('bfloat16')+scale_metadata_bytes;
+ trace.push(['get_sfa_qsfa_packed_head_dim()',
+  `kv_lora_rank = ${kv_lora_rank}, qk_rope_head_dim = ${qk_rope_head_dim}, tile_size = ${tile_size}`,
+  'scale_metadata_bytes = (kv_lora_rank // tile_size) × get_dtype_size(torch.float32)',
+  `(${kv_lora_rank} // ${tile_size}) × ${torchSize.float32} = ${fmt(scale_metadata_bytes)}`,
+  'return kv_lora_rank + qk_rope_head_dim × get_dtype_size(torch.bfloat16) + scale_metadata_bytes',
+  `return ${kv_lora_rank} + ${qk_rope_head_dim} × ${torchSize.bfloat16} + ${scale_metadata_bytes} = ${fmt(packed)}`]);
+ return packed
+}
+function kdaStates(tp){
+ const tp_world_size=tp*1,num_heads=64,head_dim=128,conv_kernel_size=4,num_spec=0;
+ const num_k_heads=num_heads,head_k_dim=head_dim;
+ const proj_size=num_heads*head_dim,proj_k_size=num_k_heads*head_k_dim;
+ const conv_dim=proj_size+2*proj_k_size;
+ // The orientation selected by _orient_conv_shape does not affect math.prod.
+ const convArgs=[conv_dim/tp_world_size,conv_kernel_size-1+num_spec];
+ const recurrent_state_shape=[num_heads/tp_world_size,head_dim,head_dim];
+ const conv_state_dtype='bfloat16',recurrent_state_dtype='float32';
+ function part(shape,dtype,trace){
+  const raw=prod(shape)*get_dtype_size(dtype);
+  trace.push(['verify_and_update_config() · 状态槽分量',
+   'math.prod(shape) × get_dtype_size(dtype)',
+   `${shape.join(' × ')} × ${get_dtype_size(dtype)} = ${fmt(raw)}`]);
+  return {raw,trace}
+ }
+ const parallel=['get_mamba_state_shape_from_config()',
+  `tp_world_size = get_kda_parallel_size() = ${tp} × 1 = ${tp_world_size}`];
+ const conv=part(convArgs,conv_state_dtype,[parallel,
+  ['kda_state_shape()',`proj_size = proj_k_size = ${num_heads} × ${head_dim} = ${proj_size}`,
+   `conv_dim = ${proj_size} + 2 × ${proj_k_size} = ${conv_dim}`,
+   `conv_state_shape = _orient_conv_shape(divide(${conv_dim}, ${tp_world_size}), ${conv_kernel_size} − 1 + ${num_spec})`],
+  ['get_mamba_state_dtype_from_config() → kda_state_dtype()',
+   `conv_state_dtype = get_kv_cache_torch_dtype(mamba_cache_dtype, model_dtype) → torch.${conv_state_dtype}`]]);
+ const rec=part(recurrent_state_shape,recurrent_state_dtype,[parallel,
+  ['kda_state_shape()',`recurrent_state_shape = (divide(${num_heads}, ${tp_world_size}), ${head_dim}, ${head_dim})`],
+  ['get_mamba_state_dtype_from_config() → kda_state_dtype()',
+   `mamba_ssm_cache_dtype = "auto" → recurrent_state_dtype = torch.${recurrent_state_dtype}`]]);
+ return {heads:recurrent_state_shape[0],conv,rec}
+}
+function ascendLayout(m,f,tp){
+ const cfg={m,f,tp,engine:'asc',asc:true,cuda:false,block:128,swaBlock:128,index_kpool:4,packedTrace:[]};
+ if(m===1)return cfg;
+ cfg.rope=m===2?64:0;
+ if(m===0){
+  const states=kdaStates(tp);
+  cfg.states=states;
+  cfg.heads=states.heads;
+  cfg.conv=states.conv.raw;
+  cfg.rec=states.rec.raw;
+  cfg.state=cfg.conv+cfg.rec;
+ }
+ cfg.kv=get_sfa_qsfa_packed_head_dim(512,cfg.rope,cfg.packedTrace);
+ if(m===0){
+  // patch/platform/patch_mamba_config.py · verify_and_update_config, sfa_c8_packed.
+  const kernel_block_size=128,index_kpool=cfg.index_kpool;
+  const mamba_raw_page_size=cfg.state,attn_token_page_size=cfg.kv;
+  const alignment_tokens=kernel_block_size*index_kpool*16/gcd(kernel_block_size,index_kpool*16);
+  const min_block_size=cdiv(mamba_raw_page_size,attn_token_page_size);
+  const requested_block_size=cfg.block||kernel_block_size;
+  let attn_block_size=alignment_tokens*cdiv(Math.max(requested_block_size,min_block_size),alignment_tokens);
+  const c8_block_size=alignment_tokens*cdiv(min_block_size,alignment_tokens);
+  cfg.blockTrace=[['verify_and_update_config() · SFA C8',
+   `mamba_raw_page_size = ${cfg.conv} + ${cfg.rec} = ${fmt(mamba_raw_page_size)}`,
+   `attn_token_page_size = get_sfa_qsfa_packed_head_dim(512, 0) = ${fmt(attn_token_page_size)}`,
+   `alignment_tokens = lcm(${kernel_block_size}, ${index_kpool} × 16) = ${alignment_tokens}`,
+   `min_block_size = cdiv(${mamba_raw_page_size}, ${attn_token_page_size}) = ${min_block_size}`,
+   `attn_block_size = ${alignment_tokens} × cdiv(max(${requested_block_size}, ${min_block_size}), ${alignment_tokens}) = ${attn_block_size}`,
+   `c8_block_size = ${alignment_tokens} × cdiv(${min_block_size}, ${alignment_tokens}) = ${c8_block_size}`]];
+  attn_block_size=Math.min(attn_block_size,c8_block_size);
+  cfg.block=attn_block_size;
+  cfg.align=alignment_tokens;
+  cfg.blockTrace[0].push(`cache_config.block_size = min(attn_block_size, c8_block_size) = ${cfg.block}`);
+ }
+ return cfg
+}
+function ascendComponent(cfg,name){
+ const {m,f,block,states}=cfg,trace=[];
+ if(name==='KDA Conv')return states.conv;
+ if(name==='KDA Temporal')return states.rec;
+ const num_kv_heads=1;
+ function numStates(block_size,tokens_per_state){
+  const num_states=tokens_per_state>0?Math.floor(block_size/tokens_per_state):1;
+  trace.push(['num_states → get_num_kernel_states(block_size)',
+   `block_size // tokens_per_state = ${block_size} // ${tokens_per_state} = ${num_states}`]);
+  return num_states
+ }
+ // Both SWA and the compressor use KVCacheSpec via AttentionSpec.
+ function attentionPage(spec,block_size,head_size,dtype,labels){
+  const head_size_v=0,num_heads=num_kv_heads;
+  trace.at(-1).push(`${spec} · num_heads = num_kv_heads = ${num_heads}, head_size_v = ${head_size_v}`);
+  const num_states=numStates(block_size,1);
+  const state_content_size_bytes=(head_size+head_size_v)*get_dtype_size(dtype);
+  const raw=num_heads*num_states*state_content_size_bytes;
+  trace.push(['KVCacheSpec.page_size_bytes → unpadded_page_size_bytes',
+   'state_content_size_bytes = (head_size + head_size_v) × get_dtype_size(dtype)',
+   `(${head_size} + ${head_size_v}) × ${get_dtype_size(dtype)} = ${fmt(state_content_size_bytes)}`,
+   'num_heads × num_states × state_content_size_bytes',
+   `${num_heads} × ${num_states} × ${state_content_size_bytes} = ${fmt(raw)}`]);
+  return {raw,trace,...(labels?{...labels,record:state_content_size_bytes}:{})}
+ }
+ // AscendIndexerKPoolSpec also inherits this implementation.
+ function mlaPage({head_size,dtype,scale_dim=0,scale_dtype='int8',tokens_per_state=1},labels){
+  trace.at(-1).push(`dtype = torch.${dtype}, num_kv_heads = ${num_kv_heads}`,
+   `scale_dim = ${scale_dim}, scale_dtype = torch.${scale_dtype}`+(scale_dim?'':'（不另计 Scale）'));
+  const num_states=numStates(block,tokens_per_state);
+  const record=head_size*get_dtype_size(dtype)+scale_dim*get_dtype_size(scale_dtype);
+  const raw=num_states*num_kv_heads*record;
+  trace.push(['AscendMLAAttentionSpec.real_page_size_bytes',
+   'num_states × num_kv_heads × (head_size × get_dtype_size(dtype) + scale_dim × get_dtype_size(scale_dtype))',
+   `${num_states} × ${num_kv_heads} × (${head_size} × ${get_dtype_size(dtype)} + ${scale_dim} × ${get_dtype_size(scale_dtype)}) = ${fmt(raw)}`]);
+  return {raw,trace,record,...labels}
+ }
+ if(name==='MLA KV'){
+  const head_size=cfg.kv,dtype='float8_e4m3fn';
+  trace.push(...cfg.packedTrace,['_get_kv_cache_format() · SFA C8',
+   `head_size = self.impl.sfa_qsfa_packed_kv_head_dim = ${head_size}`,
+   'dtype = self.impl.c8_cache_dtype']);
+  return mlaPage({head_size,dtype},{vector:'KV 向量',type:'FP8',rope:cfg.rope,scale:'FP32'})
+ }
+ if(name==='KPool 尾部环'){
+  const compress_ratio=cfg.index_kpool,lookahead=0,ring_capacity=compress_ratio+lookahead;
+  const head_size=128,dtype='float32';
+  const raw=2*ring_capacity*head_size*get_dtype_size(dtype);
+  trace.push(['get_kpool_tail_ring_capacity()',`compress_ratio + lookahead = ${compress_ratio} + ${lookahead} = ${ring_capacity}`],
+   ['get_kv_cache_spec()',`ring_capacity = ${ring_capacity}, head_size = ${head_size}, dtype = torch.${dtype}`],
+   ['AscendIndexerKPoolTailSpec.unpadded_page_size_bytes',
+    '2 × ring_capacity × head_size × get_dtype_size(dtype)',
+    `2 × ${ring_capacity} × ${head_size} × ${get_dtype_size(dtype)} = ${fmt(raw)}`]);
+  return {raw,trace}
+ }
+ if(name==='KPool Indexer'||name==='Indexer'){
+  const head_size=128,dtype=f?'bfloat16':'float8_e4m3fn';
+  const scale_dim=dtype==='float8_e4m3fn'?1:0,scale_dtype=scale_dim?'float32':'int8';
+  const labels={vector:'Indexer 向量',type:f?'BF16':'FP8',scale:f?undefined:'FP32'};
+  if(m===0){
+   const tokens_per_state=cfg.index_kpool;
+   trace.push(['get_kv_cache_spec() → AscendIndexerKPoolSpec',
+    `head_size = self.head_dim = ${head_size}`,
+    `tokens_per_state = self.compress_ratio = ${tokens_per_state}`]);
+   return mlaPage({head_size,dtype,scale_dim,scale_dtype,tokens_per_state},labels)
+  }
+  const indexer_cp_size=1,sfa_dcp_replicated_indexer_size=1;
+  const num_heads_per_page=Math.floor(block/indexer_cp_size)*num_kv_heads;
+  const state_content_size_bytes=sfa_dcp_replicated_indexer_size*(head_size*get_dtype_size(dtype)+scale_dim*get_dtype_size(scale_dtype));
+  const raw=num_heads_per_page*state_content_size_bytes;
+  trace.push(['_build_cache_spec() · '+(f?'未量化':'enable_sparse_li_c8'),
+   `head_size = self.head_dim = ${head_size}, dtype = torch.${dtype}`,
+   `scale_dim = ${scale_dim}, scale_dtype = torch.${scale_dtype}`,
+   `indexer_replicas = ${sfa_dcp_replicated_indexer_size}, indexer_cp_size = ${indexer_cp_size}`],
+   ['AscendSFAIndexerCacheSpec.real_page_size_bytes',
+    'num_heads_per_page = (block_size // indexer_cp_size) × num_kv_heads',
+    `(${block} // ${indexer_cp_size}) × ${num_kv_heads} = ${num_heads_per_page}`,
+    'state_content_size_bytes = sfa_dcp_replicated_indexer_size × (head_size × get_dtype_size(dtype) + scale_dim × get_dtype_size(scale_dtype))',
+    `${sfa_dcp_replicated_indexer_size} × (${head_size} × ${get_dtype_size(dtype)} + ${scale_dim} × ${get_dtype_size(scale_dtype)}) = ${fmt(state_content_size_bytes)}`,
+    `num_heads_per_page × state_content_size_bytes = ${num_heads_per_page} × ${state_content_size_bytes} = ${fmt(raw)}`]);
+  return {raw,trace,record:state_content_size_bytes,...labels}
+ }
+ // models/deepseek_v41/cache_config.py · uses_a5_packed_cache()
+ const MLA_HEAD_DIM=512,INDEX_HEAD_DIM=128,INDEX_FOLD_ROWS=8,STATE_RING_ROWS=32;
+ const FLASHMLA_SWA_BYTES=528,FLASHMLA_LONG_BYTES=288,use_flashmla=!!f;
+ if(name==='C2 压缩器环'){
+  const width=MLA_HEAD_DIM,head_size=2*width;
+  trace.push(['DeepseekV41Compressor.__init__() · ratio == 2',
+   `block_size = STATE_RING_ROWS = ${STATE_RING_ROWS}`,
+   `head_size = 2 × self.width = 2 × ${width} = ${head_size}`,
+   'dtype = torch.float32']);
+  return attentionPage('AscendCircularBufferSpec',STATE_RING_ROWS,head_size,'float32')
+ }
+ const dtype='uint8';
+ if(name==='折叠索引'){
+  const head_size=INDEX_FOLD_ROWS*(Math.floor(INDEX_HEAD_DIM/2)+Math.floor(INDEX_HEAD_DIM/32));
+  trace.push(['make_folded_index_cache_spec()',
+   'head_size = INDEX_FOLD_ROWS × (INDEX_HEAD_DIM // 2 + INDEX_HEAD_DIM // 32)',
+   `${INDEX_FOLD_ROWS} × (${INDEX_HEAD_DIM} // 2 + ${INDEX_HEAD_DIM} // 32) = ${head_size}`,
+   `tokens_per_state = INDEX_FOLD_ROWS = ${INDEX_FOLD_ROWS}`]);
+  return mlaPage({head_size,dtype,tokens_per_state:INDEX_FOLD_ROWS},{vector:'组（8 个 Indexer 向量）'})
+ }
+ const compress_ratio=name.startsWith('C2')?2:1;
+ if(name.endsWith(' Indexer')){
+  let head_size=INDEX_HEAD_DIM;
+  const scale_dim=Math.floor(head_size/32);
+  head_size=Math.floor(head_size/2);
+  trace.push(['make_index_cache_spec()',
+   `scale_dim = head_size // 32 = ${INDEX_HEAD_DIM} // 32 = ${scale_dim}`,
+   `head_size //= 2 → ${head_size}`,
+   `tokens_per_state = compress_ratio = ${compress_ratio}`]);
+  return mlaPage({head_size,dtype,scale_dim,scale_dtype:'uint8',tokens_per_state:compress_ratio},
+   {vector:'Indexer 向量',type:'FP4',scale:'E8M0'})
+ }
+ let head_size=MLA_HEAD_DIM;
+ if(name==='SWA'){
+  head_size+=Math.floor(head_size/32)*torchSize.bfloat16;
+  const step=['make_swa_cache_spec()',
+   `block_size = cache_config.block_size = ${block}, head_size = ${MLA_HEAD_DIM}`,
+   'head_size += (head_size // 32) × torch.bfloat16.itemsize',
+   `${MLA_HEAD_DIM} + (${MLA_HEAD_DIM} // 32) × ${torchSize.bfloat16} = ${head_size}, dtype = torch.${dtype}`];
+  if(use_flashmla){
+   head_size=FLASHMLA_SWA_BYTES;
+   step.push(`use_flashmla → head_size = FLASHMLA_SWA_BYTES = ${head_size}`)
+  }
+  trace.push(step);
+  return attentionPage('AscendSlidingWindowMLASpec',block,head_size,dtype,
+   {vector:'KV 向量',type:'FP8',scale:f?'E8M0':'BF16'})
+ }
+ if(name==='C1 KV'||name==='C2 KV'){
+  head_size=Math.floor(head_size/2)+Math.floor(head_size/16)*torchSize.bfloat16;
+  let scale_dtype='bfloat16';
+  const step=['make_mla_cache_spec()',
+   'head_size = head_size // 2 + (head_size // 16) × torch.bfloat16.itemsize',
+   `${MLA_HEAD_DIM} // 2 + (${MLA_HEAD_DIM} // 16) × ${torchSize.bfloat16} = ${head_size}`];
+  if(use_flashmla){
+   head_size=FLASHMLA_LONG_BYTES;
+   scale_dtype='uint8';
+   step.push(`use_flashmla → head_size = FLASHMLA_LONG_BYTES = ${head_size}`)
+  }
+  step.push(`tokens_per_state = compress_ratio = ${compress_ratio}`);
+  trace.push(step);
+  return mlaPage({head_size,dtype,scale_dtype,tokens_per_state:compress_ratio},
+   {vector:'KV 向量',type:'FP4',scale:f?'E4M3':'BF16'})
+ }
+ throw new Error('Unknown A5 cache '+name)
+}
+function a5Formula(trace){
+ return '<div class="a5trace">'+trace.map(([fn,...lines])=>'<div><b>'+fn+'</b>'+
+  lines.map(line=>'<code>'+line+'</code>').join('')+'</div>').join('')+'</div>'
+}
+
+
+// CUDA sample layouts. A5 never uses dataBits or the CUDA formula renderer.
+const dataBits={FP4:4,FP8:8,BF16:16,FP32:32,E8M0:8,E4M3:8};
+function cacheLayout(m,engine,f=0,tp=8,align=128){
+ if(engine==='asc')return ascendLayout(m,f,tp);
+ const cfg={m,asc:false,cuda:true,f,tp,align,engine};
+ if(m===0){
+  const heads=64/tp,dim=128,kernel=4;
+  const conv=heads*dim*3*(kernel-1)*2,rec=heads*dim*dim*4,state=conv+rec;
+  const kv=512*(f?1:2);
+  Object.assign(cfg,{heads,dim,kernel,conv,rec,state,kv,block:up(Math.ceil(state/kv),cfg.align)});
+ }else if(m===1){
+  cfg.block=f?128:64;
+  cfg.swaBlock=32;
+ }else cfg.block=64;
+ return cfg
+}
+function component(cfg,name){
+ if(cfg.asc)return ascendComponent(cfg,name);
+ const {m,f,block,tp,dim,kernel,conv,rec,state,kv}=cfg;
+ const n=name.replace(/^Draft /,''),lines=[],params=[];
+ const field=(label,value,meaning)=>params.push([label,value,meaning]);
+ const line=(label,expr,bytes)=>lines.push([label,expr,bytes]);
+ const finish=(heading,raw)=>({heading,raw,lines,params});
+ const backend='CUDA';
+ function blockField(length){
+  if(m===0){
+   field('Block Size',block+' tokens','每个主块的原始 token 数。用一个 KDA 状态槽的大小除以一个 MLA KV 向量的大小，⌈'+number(state)+' B ÷ '+kv+' B/KV 向量⌉ = '+Math.ceil(state/kv)+'，再向上对齐到 '+cfg.align+' tokens。粒度取自上方选项。');
+  }else{
+   const src=m===1&&n==='SWA'?'CUDA 滑窗独立使用 32-token 页，窗口长 128 tokens':
+    (m===1?(f?'SM100':'SM90'):'CUDA')+' 示例的 block_size，实际值取决于启动配置和后端约束';
+   field('Block Size',length+' tokens','一页覆盖的原始 token 数。'+src+'。');
+  }
+ }
+ function precision(dtype,why){
+  field('Data Type',dtype+' · '+dataBits[dtype]+' bit',why+'。每个元素占 '+dataBits[dtype]+' ÷ 8 = '+dataBits[dtype]/8+' B。');
+ }
+ if(n.startsWith('KDA')){
+  const hasConv=n!=='KDA Temporal',hasRec=n!=='KDA Conv';
+  field('Num Heads',64,'模型 linear_num_heads，所有 KDA 头的总数。');
+  field('TP',tp,'上方选择的张量并行度。每个 rank 保留 64 ÷ '+tp+' = '+cfg.heads+' 个头。');
+  field('Head Dim',dim,'模型 linear_head_dim。每个头的 K 和 V 各有 '+dim+' 维。');
+  if(hasConv){
+   field('Conv Kernel',kernel,'模型 linear_conv_kernel_dim。扣除当前位置，保留 '+(kernel-1)+' 个历史位置。');
+   field('通道与精度','3 路 · BF16','卷积分别保存 Q、K、V，每个元素按本例 BF16 状态占 2 B。');
+   line('卷积','(64 ÷ '+tp+') × '+dim+' × 3 × ('+kernel+' − 1) × 2',conv);
+  }
+  if(hasRec){
+   field('递归状态','FP32 · 4 B','每头保存 K 维度 × V 维度的矩阵，本例按 FP32 状态计算。');
+   line('递归','(64 ÷ '+tp+') × '+dim+' × '+dim+' × 4',rec);
+  }
+  if(hasConv&&hasRec){
+   blockField(block);
+   field('页填充',fmt(block*kv-state),'CUDA 示例将一个 KDA 状态槽补到 MLA 单页大小。每个 MLA KV 向量占 512 × '+(kv/512)+' B。');
+   line('填充',number(block)+' × '+number(kv)+' − '+number(state),block*kv-state);
+   line('合计',number(conv)+' + '+number(rec)+' + '+number(block*kv-state),block*kv);
+   return finish('每个状态槽 = 卷积 + 递归 + 页填充',block*kv);
+  }
+  return finish(hasConv?'本卡头数 × 头维度 × Q/K/V 路数 × 历史长度 × 元素字节数':'本卡头数 × K 维度 × V 维度 × 元素字节数',hasConv?conv:rec);
+ }
+ if(n.endsWith('环')){
+  const tail=m===0,rows=tail?4:8,width=tail?128:512,type=tail?'BF16':'FP32',bytes=dataBits[type]/8;
+  field('Ring Size',rows+' 个位置',tail?'模型 index_kpool 为 4，关闭投机时按一组预留尾部位置。':'CUDA 压缩器至少分配 8 行，本例关闭投机解码。');
+  field('每个位置','2 路',tail?'KPool 缓存保留未完成聚合的 K 和门控分数。':'C2 压缩器同时保留 KV 和分数，C1 无需此状态。');
+  field(tail?'Index Head Dim':'Head Dim',width,tail?'模型 index_head_dim，每路索引向量的长度。':'模型 head_dim，每路压缩器输入的长度。');
+  precision(type,backend+' 当前环形缓存的存储类型');
+  line('单环',rows+' × 2 × '+width+' × '+bytes,rows*2*width*bytes);
+  return finish('预留位置数 × 路数 × 每路维度 × 元素字节数',rows*2*width*bytes);
+ }
+ const index=n.endsWith('Indexer'),swa=n==='SWA';
+ const ratio=n.startsWith('C2')?2:index&&m===0?4:1;
+ const length=swa?cfg.swaBlock:block,slots=length/ratio;
+ blockField(length);
+ const vector=index?'Indexer 向量':'KV 向量';
+ if(index&&m===0)field('Index KPool',ratio,'模型 index_kpool。每 4 个原始 token 聚合为一个 Indexer 向量，KV 仍逐 token 保存。');
+ else if(/^C[12] /.test(n))field('Compress Ratio',ratio,'模型 compress_ratios 指定的压缩比。每 '+ratio+' 个 token 生成一个 '+vector+'，向量维度不变。');
+ let d,type,group=0,scale,rope=0,pad=0,align=1;
+ if(index){
+  d=128;
+  field('Index Head Dim',d,'模型 index_head_dim，表示一个 Indexer 向量的元素数，和页长无关。');
+  if(m===1&&f>=2){type='FP4';group=32;scale='E8M0'}
+  else {type='FP8';group=128;scale='FP32'}
+ }else if(m===1){
+  field('Head Dim',512,'模型 head_dim，每个共享 KV 向量包含 512 个元素。num_kv_heads = 1，无需乘 Query 头数或再乘 2。');
+  if(!f){
+   rope=64;d=512-rope;type='FP8';group=64;scale='E8M0';pad=1;
+   field('RoPE Dim',rope,'模型 qk_rope_head_dim。512 维里末尾 64 维带旋转位置编码，使用 BF16，每维 2 B。其余 448 维为 NoPE，使用 FP8。');
+   field('Scale 填充','1 B','V4 布局把 7 个单字节 Scale 补到 8 B。整页对齐另算。');
+   align=576;
+  }else{
+   d=512;
+   const low=!swa&&f===3;
+   type=low?'FP4':'FP8';group=low?16:32;
+   scale=low?'E4M3':'E8M0';
+  }
+ }else{
+  d=512;rope=m===2?64:0;
+  field('KV LoRA Rank',d,'模型 kv_lora_rank，表示单份 MLA 潜向量的维度。这里不乘 Query 头数，也不再乘 K/V 两份。');
+  field('RoPE Dim',rope,'模型 qk_rope_head_dim。'+(rope?'额外保存 64 个 BF16 位置编码元素，每个 2 B。':'此布局不额外保存位置编码向量。'));
+  type=f?'FP8':'BF16';
+  if(m===2&&f){group=128;scale='FP32'}
+ }
+ if(m===1)align=f?512:576;
+ const bits=dataBits[type],data=d*bits/8,scaleBytes=group?dataBits[scale]/8:0;
+ const meta=group?d/group*scaleBytes:0,record=data+rope*2+meta+pad;
+ const width=m===1&&!index&&rope?'(512 − 64)':String(d);
+ const key=index?'Index Head Dim':m===1?'Head Dim':'KV LoRA Rank';
+ let source;
+ if(index){
+  if(m===1)source=backend+(type==='FP4'?' 的 MXFP4 索引格式':' 的FP8 索引格式（按向量量化）');
+  else source=backend+(m===0?' 的 KPool':' 的 DSA')+' 索引格式（'+type+'）';
+ }else if(m===1){
+  source='CUDA '+(f===0?'SM90 的 fp8_ds_mla':type==='FP4'?'SM100 的 NVFP4':'SM100 的 MXFP8')+' 布局';
+ }else source=m===2&&f?'CUDA 的 fp8_ds_mla 布局':'CUDA 的普通 '+type+' 布局';
+ precision(type,source+(rope?'，仅指非 RoPE 部分':''));
+ if(group){
+  field('Group Size',group+' 维',(index&&group===d?'每个 Indexer 向量单独量化':'当前格式按 '+group+' 维分组')+'。每组共用一个缩放因子，每个 '+vector+'有 '+d+' ÷ '+group+' = '+d/group+' 个 Scale。');
+  field('Scale Type',scale+' · '+scaleBytes+' B',backend+' 对应缓存格式为每个缩放因子分配 '+dataBits[scale]+' bit，用于还原该组数值。');
+ }else field('Group Size','不适用',type==='BF16'?'本项按 BF16 原值保存，不需要额外的量化 Scale。':'普通 FP8 页内没有逐组 Scale，单页只计向量本身。');
+ if(align>1)field('页对齐',fmt(align),backend+' 当前页布局要求字节数向上取整到此粒度的整数倍。公式里的 ⌈ ⌉ 表示向上取整。');
+ line(rope?(m===1?'NoPE':'潜向量'):index?'索引':'数据',width+' × '+bits+' ÷ 8',data);
+ if(rope)line('RoPE',rope+' × 16 ÷ 8',rope*2);
+ if(group)line(pad?'Scale¹':'Scale','('+width+' ÷ '+group+') × '+scaleBytes+(pad?' + 1':''),meta+pad);
+ const sum=lines.map(l=>number(l[2])).join(' + ');
+ const raw=up(slots*record,align);
+ const entries=ratio!==1||/^C[12] /.test(n)?'('+length+' ÷ '+ratio+')':String(length);
+ const expr=entries+' × '+(lines.length>1?'('+sum+')':sum);
+ if(raw!==slots*record){
+  line('页内',expr,slots*record);
+  line('单页','⌈'+number(slots*record)+' ÷ '+align+'⌉ × '+align,raw);
+ }else line('单页',expr,raw);
+ const title=key+' '+(index?128:512)+' · '+type+(rope?' + BF16 RoPE':'')+(group?' · 每 '+group+' 维共享 1 个 '+scale+' Scale':'');
+ return {...finish(title,raw),record,vector,pad,type,rope,scale};
+}
+// Per-rank CUDA examples. Row sizes come from the allocation layouts below.
+// CUDA DSA, DCP=1: deepseek_v2.py:180 and memory_pool.py:5553.
+function dsaPages(kpool){
+ const pageSize=64*kpool;
+ return {kpool,pageSize,indexPageSize:pageSize/kpool}
+}
+const sgExamples=[
+ {...dsaPages(4),rank:512,rope:0,heads:64,dim:128,kernel:4,tp:8,
+  source:'GLM-5.3 Flash · TP8 · DCP1'},
+ {pageSize:256,indexPageSize:64,source:'V4.1 Flash · H20-3e · TP8 · KVLayout.V4'},
+ {...dsaPages(1),rank:512,rope:64,source:'GLM-5.2 · DSA 测试布局 · DCP1 · 未实测'}
+];
+// MLATokenToKVPool, DSATokenToKVPool and IndexKeyCache._buffer_shape.
+function glmRow(key,cfg){
+ const {pageSize,rank,rope,kpool,heads,dim,kernel,tp}=cfg;
+ if(key.endsWith('KV')){
+  const row=(rank+rope)*2;
+  return {row,expr:'('+rank+' + '+rope+') × 2',note:'每个 token 保存一个 KV 向量，每页共 '+pageSize+' 个 KV 向量。'}
+ }
+ if(key.endsWith('Indexer')){
+  const slots=cfg.indexPageSize,record=128+Math.floor(128/128)*4;
+  return {row:slots*record,record,expr:pageSize+' ÷ '+kpool+' = '+slots+' 个 Indexer 向量',
+   note:'index_kpool = '+kpool+'，'+(kpool===1?'每个 token 保存一个 Indexer 向量。':'每 '+kpool+' 个 token 聚合成一个 Indexer 向量。'),
+   product:slots+' × '+record}
+ }
+ // KimiLinearStateShape.create defaults num_k_heads and head_k_dim to the
+ // corresponding V dimensions. Linker slices the layer before taking a slot.
+ const localHeads=heads/tp;
+ if(key==='KDA Temporal'){
+  return {row:localHeads*dim*dim*4,expr:heads+' ÷ '+tp+' = '+localHeads+' 个头',
+   product:localHeads+' × '+dim+' × '+dim+' × 4',note:'每个头保存一个 '+dim+' × '+dim+' 的 FP32 矩阵，每个元素 4 B。'}
+ }
+ if(key!=='KDA Conv')throw new Error('Unknown GLM buffer: '+key);
+ const width=heads*dim/tp,channels=width+2*width,history=kernel-1;
+ return {row:history*channels*2,expr:heads+' × '+dim+' ÷ '+tp+' = '+number(width)+' 通道 / 路',
+  product:history+' × '+number(channels)+' × 2',
+  note:'Q、K、V 三路合计 '+number(channels)+' 个通道。卷积核长 '+kernel+'，保存 '+kernel+' − 1 = '+history+' 个历史位置，每个 BF16 元素 2 B。'}
+}
+// deepseek_v4_memory_pool.py:64–68, 311–344, 1767–1782, 1821–1831.
+// _dsv4_low_ratio_regions reshapes packed index pages into FULL-page rows.
+const v4KvBytes=448+64*2+8;
+const v4IndexBytes=Math.floor(128/2)+Math.floor(128/32);
+function v4Page(key,pageSize){
+ const index=key.endsWith('Indexer'),ratio=key.startsWith('C2 ')?2:1;
+ const slots=pageSize/ratio;
+ const record=index?v4IndexBytes:v4KvBytes;
+ const payload=slots*record;
+ return {index,ratio,slots,record,payload,row:index?payload:up(payload,576)}
+}
+function fragmentSpec(m,name){
+ const key=name.replace(/^Draft /,'');
+ const example=sgExamples[m];
+ // linker_pool_assembler.py:54,66. Only DSA token KV uses rows_are_pages=False.
+ const rowsArePages=key!=='KV'&&key!=='DSA KV';
+ const span=rowsArePages?1:example.pageSize;
+ const page=m===1?v4Page(key,example.pageSize):null;
+ const glm=m!==1?glmRow(key,example):null;
+ const row=(page??glm).row;
+ return {row,span,page,glm,raw:row*span}
+}
+const asuBytes=p=>up(p.raw,512);
+const bytes=p=>mode===1?asuBytes(p):p.raw;
+const fmt=n=>n.toLocaleString('en-US')+' B';
+const colors=['#087d76','#4264cf','#b47715','#9b4ab7','#db5862','#55677f'];
+function layout(m,packed,replay){
+ const layers=Array.from({length:[45,40,78][m]},(_,i)=>i);
+ const pools=[];
+ function add(name,ids,draft=false){pools.push({name,ids,draft,...fragmentSpec(m,name),color:colors[pools.length]})}
+ if(m===0){
+  const full=layers.filter(i=>i%4===3),linear=layers.filter(i=>i%4!==3);
+  add('DSA KV',full);add('DSA Indexer',full);add('KDA Temporal',linear);add('KDA Conv',linear);
+ }else if(m===1){
+  if(!replay)add('SWA',layers);
+  for(const [type,ids] of [['C1',[20]],['C2',[2,8,14]]]){
+   add(type+' KV',ids);add(type+' Indexer',ids)
+  }
+  if(packed&&!replay)add('Draft SWA',[0,1,2],true);
+ }else{
+  add('KV',layers);add('Indexer',layers);
+  if(packed){add('Draft KV',[0],true);add('Draft Indexer',[0],true)}
+ }
+ return {layers,pools}
+}
+function ranges(ids){
+ const r=[];
+ for(let i=0;i<ids.length;i++){
+  let a=ids[i];while(ids[i+1]===ids[i]+1)i++;
+  r.push(a===ids[i]?a:a+'～'+ids[i])
+ }
+ return r.join('、<wbr>')
+}
+// For these three layouts each family has one source and a shared layer mapping.
+// Packed draft fragments extend the schema of the target layer in that family.
+function poolName(p){
+ const base=p.name.replace(/^Draft /,'').replace(/^DSA /,'');
+ return base.startsWith('KDA')?'mamba':base.startsWith('C')?
+  'deepseek_v4_'+base.toLowerCase().replace(/ kv$/,'').replace(' ','_'):base.toLowerCase()
+}
+function storeLayout(pools){
+ const groups=new Map();
+ for(const p of pools){
+  const family=p.name.includes('SWA')?'swa':p.name.startsWith('KDA')?'mamba':
+   p.name.startsWith('C1')?'deepseek_v4_c1':p.name.startsWith('C2')?'deepseek_v4_c2':'kv';
+  if(!groups.has(family))groups.set(family,new Map());
+  const rows=groups.get(family);
+  for(const i of p.ids){
+   if(!rows.has(i))rows.set(i,[]);
+   rows.get(i).push(p)
+  }
+ }
+ const stores=[];
+ for(const [family,rows] of groups){
+  const schemas=new Map();
+  for(const [i,parts] of rows){
+   // UcmDirectLinker sorts entries by PoolName, preserving component and packed-draft order inside each entry.
+   parts.sort((a,b)=>poolName(a)<poolName(b)?-1:poolName(a)>poolName(b)?1:0);
+   const key=parts.map(p=>p.raw).join(',');
+   if(!schemas.has(key))schemas.set(key,{family,parts,ids:[],size:parts.reduce((a,p)=>a+p.raw,0)});
+   schemas.get(key).ids.push(i)
+  }
+  stores.push(...[...schemas.values()].sort((a,b)=>a.size-b.size))
+ }
+ return stores.map((g,i)=>({...g,label:'Store '+(i+1),name:g.family+'_'+g.size+'x'+g.ids.length}))
+}
+// The Linker exposes DevicePoolEntry objects, not one entry per tensor.
+function deviceEntries(pools){
+ const entries=new Map();
+ for(const p of pools){
+  const name=poolName(p);
+  if(!entries.has(name))entries.set(name,{name,source:['mamba','swa'].includes(name)?name:'kv',parts:[],ids:p.ids});
+  entries.get(name).parts.push(p)
+ }
+ return [...entries.values()]
+}
+function poolDiagram(entries,stores){
+ const families=[...new Set(stores.map(g=>g.family))];
+ const rect=(x,y,w,fill,stroke)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="66" rx="10" fill="'+fill+'" stroke="'+stroke+'"/>';
+ const label=(x,y,str,small=false)=>'<text x="'+x+'" y="'+y+'" font-size="'+(small?14:16)+'" font-weight="'+(small?400:600)+'" fill="'+(small?'#49617a':'#16364d')+'">'+str+'</text>';
+ let y=44,body=label(8,23,'SGLang · DevicePoolEntry')+label(645,23,'UCM · Bundle / Store');
+ for(const family of families){
+  const right=stores.filter(g=>g.family===family);
+  const left=entries.filter(e=>right.some(g=>g.parts.some(p=>e.parts.includes(p))));
+  const height=84*Math.max(left.length,right.length),mid=y+height/2;
+  const center=(a,i)=>mid+(i-(a.length-1)/2)*84;
+  let group='';
+  left.forEach((e,j)=>right.forEach((g,k)=>{
+   if(!g.parts.some(p=>e.parts.includes(p)))return;
+   const a=center(left,j),b=center(right,k);
+   group+='<path d="M340 '+a+' C445 '+a+' 535 '+b+' 637 '+b+'" fill="none" stroke="#69a59f" stroke-width="2" marker-end="url(#arr)"/>'
+  }));
+  left.forEach((e,j)=>{
+   const cy=center(left,j);
+   group+=rect(4,cy-33,336,'#eff5fd','#c5d8ec')+label(18,cy-6,e.name)+
+    label(18,cy+17,'索引 '+e.source+' · '+e.ids.length+' 层'+(e.parts.some(p=>p.draft)?' · 含 Draft':e.name==='mamba'?' · Temporal + Conv':''),true)
+  });
+  right.forEach((g,j)=>{
+   const cy=center(right,j),draft=g.parts.some(p=>p.draft);
+   const id=g.ids.length<=4?'L'+g.ids.join('、'):(g.ids.at(-1)-g.ids[0]+1===g.ids.length?'L'+g.ids[0]+'～'+g.ids.at(-1):g.ids.length+' 层');
+   group+=rect(644,cy-33,332,'#eaf7f3','#b6dfd6')+label(658,cy-6,g.name)+
+    label(658,cy+17,g.label+' · '+id+' · '+g.ids.length+' 分片'+(draft?' · 含 Draft':''),true)
+  });
+  const action=left.length>1?(right.length>1?'合并后按层拆组':'合并为同一组'):right.length>1?'按层拆组':left[0].name==='mamba'?'双状态合存':'直接映射';
+  group+='<rect x="420" y="'+(mid-15)+'" width="138" height="30" rx="15" fill="#fff" stroke="#aaccc9"/><text x="489" y="'+(mid+5)+'" text-anchor="middle" font-size="14" fill="#08665e">'+action+'</text>';
+  body+='<g class="flowgroup" tabindex="0">'+group+'</g>';y+=height+8
+ }
+ return '<div class="mapping"><svg viewBox="0 0 980 '+y+'" role="img" aria-label="从左侧 SGLang 缓存池到右侧 UCM Store 的映射"><defs><marker id="arr" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path fill="#297f78" d="M0 0 L6 3 L0 6Z"/></marker></defs>'+body+'</svg></div>'
+}
+function v4PageMath(page){
+ const {index,ratio,slots,record,payload,row}=page;
+ const count=ratio===1?slots:'('+slots*ratio+' ÷ '+ratio+')';
+ return '<code>'+count+' × '+record+' = '+fmt(payload)+'</code>'+
+  (index?'<small>Indexer 含 Scale，按 FULL 页合并，无额外填充。</small>':
+   '<code>⌈'+number(payload)+' ÷ 576⌉ × 576 = '+fmt(row)+'</code>'+
+   '<small>SGLang 页内填充 '+fmt(row-payload)+'</small>')
+}
+function glmGuide(cfg,pools){
+ const kv=pools.find(p=>p.name.endsWith('KV'));
+ const index=pools.find(p=>p.name.endsWith('Indexer'));
+ return '<div class="v4sizes">'+
+  '<div><b>每个 KV 向量 · '+fmt(kv.row)+'</b><code>'+kv.glm.expr+'</code>'+
+  '<small>kv_lora_rank = '+cfg.rank+'，qk_rope_head_dim = '+cfg.rope+'。两个维度相加得到 KV 向量的元素数，每个 BF16 元素占 2 B。</small></div>'+
+  '<div><b>每个 Indexer 向量 · '+fmt(index.glm.record)+'</b><code>128 + (128 ÷ 128) × 4</code>'+
+  '<small>128 个 FP8 元素占 128 B。每 128 个元素共享一个 FP32 Scale，再占 4 B。</small></div></div>'+
+  '<p>'+(cfg.heads?'DSA 的 KV 和 Indexer 按页计算。一个 KDA 状态槽同时保存 Temporal 和 Conv，大小与页长无关。':
+   'External Linker 开启时，复用 Top-K 的层也保留 Indexer，78 层均按下表计算。'+(pools.some(p=>p.draft)?' 本例将 Draft 的 KV 和 Indexer 另算一份，随 L0 打包。':''))+'</p>'
+}
+function sgRowMath(p){
+ if(p.page)return v4PageMath(p.page);
+ const {expr,note,product}=p.glm;
+ const line=product?expr:expr+' = '+fmt(p.row)+' / KV 向量';
+ const total=product??(number(p.row)+' × '+p.span);
+ return '<code>'+line+'</code><small>'+note+'</small><code>'+total+' = '+fmt(p.raw)+'</code>'
+}
+// Each explanation uses the same per-layer fragments as the table and stores.
+function sourceButton(engine,i,name){
+ return '<button type="button" class="sourceJump '+engine+'jump" data-src="'+engine+'src'+i+'" aria-label="查看 '+name+' 源码" aria-controls="'+engine+'Source">查看源码</button>'
+}
+function bindSourceJumps(container){
+ for(const button of container.querySelectorAll('.sourceJump'))button.onclick=()=>{
+  const target=$(button.dataset.src);
+  target.closest('details').open=true;
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:'center'});
+ };
+}
+function sourceWalkthrough(pools,cfg){
+ const steps=[];
+ function step(pool,title,explain,result,code,location){
+  const id=pool?' id="sgsrc'+pools.indexOf(pool)+'"':'';
+  steps.push('<li'+id+' tabindex="-1"><div><strong>'+title+'</strong><p>'+explain+'</p><b>'+result+'</b></div>'+
+   '<div><code>'+code+'</code><small>'+location+'</small></div></li>')
+ }
+ const get=name=>pools.find(p=>p.name===name);
+ const v4=model===1,hybrid=model===0;
+ const kv=get(v4?'C2 KV':hybrid?'DSA KV':'KV');
+ const idx=get(v4?'C2 Indexer':hybrid?'DSA Indexer':'Indexer');
+ const title=v4?(get('SWA')?'SWA、C1 和 C2 每页缓存大小':'C1 和 C2 每页缓存大小'):
+  hybrid?'DSA 每页缓存大小与 KDA 每个状态槽的大小':'DSA 每页缓存大小';
+ const linker='mem_cache/hybrid_cache/linker_pool_assembler.py';
+ const memory='mem_cache/memory_pool.py';
+ const deepseek='mem_cache/deepseek_v4_memory_pool.py';
+ const body=v4?'先算 C2 每页的 KV 和 Indexer，再对照 C1'+(get('SWA')?' 和 SWA':'')+'。':
+  '每页有 '+cfg.pageSize+' 个 KV 向量和 '+cfg.pageSize/cfg.kpool+' 个 Indexer 向量。'+(hybrid?'接着单独计算 L0 的一个 KDA 状态槽。':'');
+ if(v4){
+  const {slots,record,payload}=kv.page;
+  const c1=get('C1 KV');
+  step(kv,'C2 KV · 每页为什么只有 '+slots+' 个 KV 向量？',
+   '一个逻辑页覆盖 '+cfg.pageSize+' 个 token。C2 每 2 个 token 合成一个 KV 向量。每个向量占 '+record+' B，整页再补齐到 576 B 的整数倍。',
+   slots+' × '+record+' = '+fmt(payload)+'，补 '+fmt(kv.raw-payload)+' 后为 '+fmt(kv.raw),
+   'page_size=page_size // ratio,\n'+
+   '== ceil_div(self.page_size * bytes_per_token, 576) * 576',
+   deepseek+' · 第 1781、329–335 行');
+  step(idx,'C2 Indexer · 每页占多少字节？',
+   '每页有 '+cfg.pageSize+' ÷ 2 = '+slots+' 个 Indexer 向量。每个向量含 64 B 的 FP4 索引和 4 B 的缩放因子，共 '+idx.page.record+' B。',
+   slots+' × '+idx.page.record+' = '+fmt(idx.raw)+' / 页',
+   'slots_per_page = page_size // ratio\nreturn index_head_dim // 2 + index_head_dim // 32',
+   'mem_cache/hybrid_cache/hybrid_pool_assembler.py · 第 631 行<br>'+deepseek+' · 第 67、1821–1831 行');
+  step(c1,'C1 KV · 为什么比 C2 KV 大？',
+   'C1 的压缩比为 1，每页保留 '+c1.page.slots+' 个 KV 向量。每个向量占 '+record+' B，整页向上对齐到 576 B。',
+   c1.page.slots+' × '+record+' = '+fmt(c1.page.payload)+'，补 '+fmt(c1.raw-c1.page.payload)+' 后为 '+fmt(c1.raw),
+   'page_size=page_size // ratio,\nself.bytes_per_page_padded = self.kv_layout.page_bytes(self.page_size)',
+   deepseek+' · 第 1781、326–335 行');
+  const c1Index=get('C1 Indexer');
+  step(c1Index,'C1 Indexer · 每页包含多少个索引向量？',
+   '每个 token 对应一个 Indexer 向量，含 64 B 的 FP4 索引和 4 B 的缩放因子。C1 的向量数量是 C2 的两倍。',
+   c1Index.page.slots+' × '+c1Index.page.record+' = '+fmt(c1Index.raw)+' / 页',
+   'slots_per_page = page_size // ratio\nreturn index_head_dim // 2 + index_head_dim // 32',
+   'mem_cache/hybrid_cache/hybrid_pool_assembler.py · 第 631 行<br>'+deepseek+' · 第 67、1821–1831 行');
+  const swa=get('SWA');
+  if(swa)step(swa,'SWA · 为什么按整页传输？',
+   '滑窗覆盖 128 个 token。设备池按缓存页导出，每页有 '+swa.page.slots+' 个 KV 向量，填充规则与 C1 KV 相同。',
+   swa.page.slots+' × '+record+' = '+fmt(swa.page.payload)+'，补 '+fmt(swa.raw-swa.page.payload)+' 后为 '+fmt(swa.raw),
+   'self.bytes_per_page_padded = self.kv_layout.page_bytes(self.page_size)\n…\nname=PoolName.SWA,',
+   deepseek+' · 第 326–335 行<br>'+linker+' · 第 278–308 行');
+ }else{
+  const slots=cfg.indexPageSize;
+  step(null,'FULL Page 和 Indexer Page 各自覆盖多少 token？',
+   'CUDA 的 DSA 路径先用 64 乘聚合比，确定 FULL Page 的 token 数，再除以聚合比得到 Indexer Page 的向量数。在本例中，两种页覆盖相同的 '+cfg.pageSize+' 个 token。',
+   'FULL Page　64 × '+cfg.kpool+' = '+cfg.pageSize+' 个 token<br>Indexer Page　'+cfg.pageSize+' ÷ '+cfg.kpool+' = '+slots+' 个 Indexer 向量',
+   'page_size = 64 * index_kpool\n…\nself.index_page_size = self.page_size // index_kpool',
+   'arg_groups/model_overrides/deepseek_v2.py · 第 171–181 行<br>'+memory+' · 第 5550–5555 行，DCP = 1');
+  step(kv,kv.name+' · 每页占多少字节？',
+   'kv_lora_rank 是潜向量维度，qk_rope_head_dim 是额外保存的位置编码维度。两者相加得到一个 KV 向量的元素数。每个 BF16 元素占 2 B，每个 token 保存一个 KV 向量。',
+   kv.glm.expr+' = '+fmt(kv.row)+' / KV 向量<br>'+cfg.pageSize+' × '+number(kv.row)+' = '+fmt(kv.raw)+' / 页',
+   'kv_lora_rank + qk_rope_head_dim',
+   memory+' · MLATokenToKVPool，第 4914–4918、4991 行');
+  step(null,'一个 Indexer 向量占多少字节？',
+   '索引有 128 个 FP8 元素，每个占 1 B。每 128 个元素共用一个 4 B 的 FP32 缩放因子，所以每个向量只加一次 4 B。',
+   '128 + (128 ÷ 128) × 4 = '+fmt(idx.glm.record),
+   'return index_head_dim + index_head_dim // DSATokenToKVPool.quant_block_size * 4',
+   memory+' · index_bytes_per_token_for()，第 5463–5478 行');
+  step(idx,idx.name+' · 每页占多少字节？',
+   'page_size 是每页 token 数。index_kpool 表示几个 token 共用一个 Indexer 向量。'+(hybrid?'本例每 4 个 token 聚合一次。':'本例取 1，每个 token 保存一个向量。')+
+   '每页有 '+cfg.pageSize+' ÷ '+cfg.kpool+' = '+slots+' 个 Indexer 向量。',
+   idx.glm.product+' = '+fmt(idx.raw)+' / 页',
+   'pool.page_size // pool.index_kpool * pool.index_bytes_per_token',
+   'mem_cache/index_key_cache.py · _buffer_shape()，第 40–45 行<br>configs/model_config.py · 第 639–640 行');
+ }
+ step(null,(v4?'C2':'DSA')+' 每页合计多大？',
+  '把同一层、同一页的 KV 大小和 Indexer 大小相加。两项都已按整页计算。'+(v4?'此处只合计 C2，SWA 单独计算。':''),
+  number(kv.raw)+' + '+number(idx.raw)+' = '+fmt(kv.raw+idx.raw)+' / 页',
+  'def get_page_buffer_meta(self, indices: torch.Tensor):\n    ...\n    return ptrs, sizes',
+  linker+' · 第 120–134 行。sizes 给出各片段的字节数。');
+ if(hybrid){
+  const temporal=get('KDA Temporal'),conv=get('KDA Conv');
+  step(temporal,'KDA Temporal · 为什么不乘页长？',
+   'L0 是 KDA 层。一个状态槽保存处理到当前位置时的状态。64 个头分到 8 张卡，每张卡保存 8 个矩阵，每个矩阵有 128 × 128 个 FP32 元素。',
+   temporal.glm.product+' = '+fmt(temporal.raw)+' / 状态槽',
+   'temporal_state_shape = (divide(num_heads, tp_world_size), head_dim, head_dim)',
+   'configs/glm5_next.py · 第 258–268 行<br>configs/mamba_utils.py · 第 349 行');
+  step(conv,'KDA Conv · 同一个状态槽还要保存什么？',
+   'Conv 保存最近 3 个历史位置。Q、K、V 每路有 1,024 个通道，合计 3,072 个，每个 BF16 元素占 2 B。Linker 从同一个槽取出 Conv 和 Temporal。',
+   conv.glm.product+' = '+fmt(conv.raw)+'<br>每层一个状态槽合计 '+fmt(temporal.raw+conv.raw),
+   'conv_state_shape[0] + conv_state_k_shape[0] * 2,',
+   'configs/mamba_utils.py · 第 347–354 行<br>'+memory+' · 第 745–776 行<br>'+linker+' · 第 555–581 行');
+ }else if(!v4){
+  step(null,'复用 Top-K 的层为什么还有 Indexer？',
+   '例如，L3 复用 L2 选出的索引位置。省略索引缓存还要求关闭 External Linker。本页已开启它，因此 L3 仍然导出自己的 Indexer。',
+   '主模型 78 层均导出 Indexer，每层每页 '+fmt(idx.raw),
+   'and not memory_config.enable_unified_cache_external_linker',
+   'mem_cache/kv_cache_configurator.py · 第 140–154、2518–2525 行');
+ }
+ for(const draft of pools.filter(p=>p.draft)){
+  const base=get(draft.name.slice(6));
+  const code=v4?'components=[[*swa_info.buffers, *draft_swa_buffers]],':
+   draft.name==='Draft KV'?'components=[[*kvcache.kv_buffer, *draft_kv_buffers]],':
+   'components=[[*kvcache.index_k_with_scale_buffer, *draft_indexer_buffers]],';
+  step(draft,draft.name+' · 打包后每页增加多少？',
+   '本例 Draft 与主模型的 '+base.name+' 采用相同布局。打包位置为 L'+ranges(draft.ids)+'，每个对应层各增加一个 Draft 片段。',
+   '每层增加 '+fmt(draft.raw)+' / 页，主模型与 Draft 的 '+base.name+' 合计 '+fmt(base.raw+draft.raw)+' / 页',
+   code,linker+' · 第 '+(v4?'289–308':'416–449')+' 行');
+ }
+ return '<details class="sourceGuide" id="sgSource"><summary>跟着源码算一遍 · '+title+'</summary>'+
+  '<p>以主模型单卡为例，每个 Page（缓存页）覆盖 '+cfg.pageSize+' 个 token。'+body+'</p><ol class="sourceSteps">'+steps.join('')+'</ol></details>'
+}
+function sgFormula(pools,dot){
+ const example=sgExamples[model],pageSize=example.pageSize;
+ const v4=model===1;
+ const guide=v4?'<div class="v4sizes">'+
+  '<div><b>每个 KV 向量 · '+fmt(v4KvBytes)+'</b><code>448 + 64 × 2 + 8</code><small>448 B FP8 数据、128 B BF16 RoPE、7 B Scale 和 1 B 填充。</small></div>'+
+  '<div><b>每个 Indexer 向量 · '+fmt(v4IndexBytes)+'</b><code>128 ÷ 2 + 128 ÷ 32</code><small>64 B FP4 索引和 4 B Scale。</small></div></div>'+
+  '<p>'+(pools.some(p=>p.name==='SWA')?'SWA 每页保存 '+pageSize+' 个 KV 向量。':'')+'C1 每页保存 '+pageSize+' 个 KV 向量和 '+pageSize+' 个 Indexer 向量。C2 每 2 个 token 聚合一次，每页保存 '+pageSize/2+' 个 KV 向量和 '+pageSize/2+' 个 Indexer 向量。</p>':glmGuide(example,pools);
+ const rows=pools.map((p,i)=>{
+  return '<tr><td>'+dot(p)+'<small>'+p.ids.length+' 层 · '+(p.name.startsWith('KDA')?'每个状态槽':'每页')+'</small>'+sourceButton('sg',i,p.name)+'</td>'+
+   '<td>'+sgRowMath(p)+'</td>'+
+   '<td><strong>'+fmt(p.raw)+'</strong></td><td>'+fmt(asuBytes(p))+'</td></tr>'
+ }).join('');
+ return '<section id="sgFormula"><header><h2>单层传输大小</h2><small>'+example.source+'</small></header>'+
+  guide+'<div class="readmath"><b>'+(v4?'H20':'CUDA · DCP1')+' 默认页长　FULL Page = '+pageSize+' 个 token　·　Indexer Page = '+example.indexPageSize+' 个 Indexer 向量</b>'+
+  '<small>'+(v4?'每个 FULL Page 对应 '+pageSize/example.indexPageSize+' 个 C1 Indexer Page 或 '+pageSize/2/example.indexPageSize+' 个 C2 Indexer Page。下表按 FULL Page 统计。':
+   '1 个 FULL Page 对应 1 个 Indexer Page。每个 Indexer 向量覆盖 '+example.kpool+' 个 token，所以两种页都覆盖 '+pageSize+' 个 token。')+'</small>'+
+  '<small>每页大小 = 每页向量数 × 单个向量的字节数。'+(v4?'KV 页还需向上对齐到 576 B。':model===0?'每个 KDA 状态槽大小 = Temporal 大小 + Conv 大小。':'KV 和 Indexer 分别按页计算。')+'</small></div>'+
+  '<table class="vtable"><thead><tr><th>缓存片段</th><th>'+(v4?'每页向量数 × 单个向量字节数及页对齐':model===0?'每页或每个状态槽的计算过程':'每页的计算过程')+'</th><th>SGLang 原始大小</th><th>ASU 占用<small>按 512 B 对齐</small></th></tr></thead><tbody>'+rows+'</tbody></table>'+
+  sourceWalkthrough(pools,example)+'</section>'
+}
+// Align each vector with the original tokens it covers. These cells are not pages.
+function sgVectorDiagram(indexers,kpool){
+ const v4=model===1,tokens=4;
+ function line(label,span,style,content){
+  const cells=Array.from({length:tokens/span},(_,i)=>'<span class="'+style+'">'+content(i)+'</span>').join('');
+  return '<div class="ratio-line" style="--span:'+span+'">'+label+cells+'</div>'
+ }
+ const panels=indexers.map(p=>{
+  const ratio=p.page?.ratio??kpool,kvSpan=v4?ratio:1;
+  const title=v4?p.name.split(' ')[0]+' 长缓存 · 压缩比 '+ratio:'DSA 索引 · 聚合比 '+ratio;
+  const note=v4?(ratio===1?'每个 token 各保存 1 个 KV 向量和 1 个 Indexer 向量。':
+   '每 '+ratio+' 个 token 生成 1 个 KV 向量和 1 个 Indexer 向量，两种向量数量都减半。'):
+   '只聚合索引。每个 token 仍保留自己的 KV 向量，'+ratio+' 个 token 合成 1 个 Indexer 向量。';
+  return '<div class="ratio-panel"><header>'+title+'<code>'+(v4?'compress_ratio':'index_kpool')+' = '+ratio+'</code></header>'+
+   line('输入',1,'token',i=>'T'+(i+1))+
+   line('KV × '+tokens/kvSpan,kvSpan,'kv',()=>'KV')+
+   line('Indexer × '+tokens/ratio,ratio,'ix',()=>'索引')+
+   '<small>'+note+'</small></div>'
+ }).join('');
+ return '<figure class="ratio-figure"><figcaption>4 个 token 会生成多少个向量？<small>每个彩色格代表 1 个向量，格子的宽度表示它覆盖的 token 数。</small></figcaption>'+
+  '<div class="ratio-panels">'+panels+'</div></figure>'
+}
+function sgPageMapping(pools){
+ const {pageSize:full,indexPageSize:slots,kpool}=sgExamples[model];
+ const v4=model===1;
+ const td=(label,content,cls='')=>'<td data-label="'+label+'" class="'+cls+'">'+content+'</td>';
+ const indexers=pools.filter(p=>!p.draft&&p.name.endsWith('Indexer'));
+ const rows=indexers.map(p=>{
+  const ratio=p.page?.ratio??kpool,kv=p.page?.slots??full;
+  const vectors=full/ratio,indexPages=vectors/slots;
+  const bytes=(p.page??p.glm).record,pageBytes=slots*bytes;
+  const blocks=('<span class="ix">'+slots+'</span>').repeat(indexPages);
+  const diagram='<div class="bar"><span class="kv">'+kv+'</span><b class="arrow">→</b>'+blocks+'</div>';
+  const count=(ratio===1?'':full+' ÷ '+ratio+' = ')+vectors+' 个 Indexer 向量';
+  const size=slots+' × '+bytes+' = <strong>'+fmt(pageBytes)+'</strong>';
+  return '<tr><th scope="row">'+(v4?p.name.split(' ')[0]:'DSA')+'</th>'+
+   td('FULL Page',full+' tokens')+td('每页 KV 向量',kv+' 个')+
+   td('KV Page → Indexer Page',diagram+'<small>'+count+'，共 '+indexPages+' 个 Indexer Page</small>','diagram')+
+   td('Indexer 大小',indexPages===1?size:'<small>单页 '+slots+' × '+bytes+' = '+fmt(pageBytes)+'</small>'+
+    indexPages+' × '+number(pageBytes)+' = <strong>'+fmt(p.raw)+'</strong>')+'</tr>'
+ }).join('');
+ const note=model===2?'<div class="tip">每个 token 对应 1 个 KV 向量和 1 个 Indexer 向量。两种页都覆盖 64 个 token，页数一一对应。</div>':
+  sgVectorDiagram(indexers,kpool);
+ const source=v4?
+  '<p>H20 示例中，C1 的 ratio 为 1，C2 为 2。每个 Indexer Page 容纳 '+slots+' 个向量。</p>'+
+  '<code>slots_per_page = page_size // ratio<br>index_pages_per_full_page = slots_per_page // key.page_slots<br>每个 Indexer Page = '+slots+' × (128 ÷ 2 + 128 ÷ 32) = '+fmt(slots*v4IndexBytes)+'</code>'+
+  '<small>mem_cache/deepseek_v4_memory_pool.py:64–68、542–552、609–649、1778–1789、1821–1831<br>mem_cache/hybrid_cache/hybrid_pool_assembler.py:630–656 · 按 FULL Page 合并连续索引页<br>mem_cache/hybrid_cache/linker_pool_assembler.py:312–324、345–348 · 交给 Linker</small>':
+  '<p>CUDA DSA 的 index_kpool = '+kpool+'。FULL Page 覆盖 '+full+' 个 token，Indexer Page 保存 '+slots+' 个向量。</p>'+
+  '<code>page_size = 64 * index_kpool<br>self.index_page_size = self.page_size // index_kpool<br>每个 Indexer Page = '+slots+' × (128 + 4) = '+fmt(slots*glmRow('Indexer',sgExamples[model]).record)+'</code>'+
+  '<small>arg_groups/model_overrides/deepseek_v2.py:171–181 · 设置 FULL Page<br>mem_cache/memory_pool.py:5472–5479、5550–5555 · 设置 Indexer Page<br>mem_cache/index_key_cache.py:40–52 · 分配索引缓存</small>';
+ return '<section id="sgPages"><header><h2>'+tabs[model].textContent+' · 缓存页映射</h2><small>单层 · 每个 FULL Page · 含 Scale，未计 ASU 对齐</small></header>'+
+  '<div class="legend"><span><i class="kv"></i>KV Page</span><span><i class="ix"></i>Indexer Page</span>每格 1 页，数字为向量数</div>'+
+  '<table id="sgPageMapping" aria-label="每个 FULL Page 的向量数、页数和 Indexer 大小">'+
+  '<thead><tr><th>缓存类型</th><th>FULL Page</th><th>每页 KV 向量</th><th>KV Page → Indexer Page</th><th>每个 FULL Page 的 Indexer 大小</th></tr></thead>'+
+  '<tbody>'+rows+'</tbody></table>'+note+
+  '<details><summary>查看 SGLang 源码中的页数和字节数计算</summary>'+source+
+  (v4?'<p>C2 将相邻两个 token 的数据成对压缩，再从压缩结果生成索引。SWA 仍逐 token 保存窗口内的 KV。</p>'+
+    '<small>layers/attention/deepseek_v4_backend.py:3991–4000、4064 · pool_pairs() 和 indexer.forward_wk()</small>':
+   model===0?'<p>index_kpool 控制索引聚合，DSA 的 KV 仍逐 token 写入。</p>'+
+    '<small>layers/attention/dsa/dsa_indexer_kpool.py:171、349–377 · kpool_decode_update_index_cache()</small>':'')+'</details></section>'
+}
+// Mirror _build_pool_bundles and _pool_metadata. A split Store still sees
+// all nonempty buffer views of each member entry, not only its shard layers.
+function shardView(stores,entries){
+ const name=g=>({kv:'DSA',mamba:'KDA',deepseek_v4_c1:'C1',deepseek_v4_c2:'C2',swa:'SWA'}[g.family])+
+  (g.parts.some(p=>p.draft)?' + Draft':'');
+ const tone=p=>{
+  const pair=p.draft?['#77469d','#f6effc']:p.name.endsWith('Indexer')?['#3758b4','#edf2ff']:
+   p.name==='KDA Conv'?['#8c5614','#fff5e4']:['#066f67','#e5f6f3'];
+  return '--ink:'+pair[0]+';--tint:'+pair[1]
+ };
+ const root=$('sgShards');
+ const buttons=stores.map((g,i)=>'<button type="button" data-store="'+i+'"><span>'+g.label+'</span>'+name(g)+'</button>').join('');
+ root.innerHTML='<header><h2>③ 从 GPU Buffer 到 UCM Shard</h2><small>单卡 · 按传输顺序展示 · 色块宽度不代表字节数</small></header>'+
+  '<div class="sh-tabs" role="group" aria-label="选择 Store">'+buttons+'</div><div class="sh-body"></div>';
+ const body=root.querySelector('.sh-body');
+ function draw(index){
+  const g=stores[index],parts=g.parts,n=g.ids.length;
+  const kda=g.family==='mamba',swa=g.family==='swa',low=g.family.startsWith('deepseek_v4_c');
+  const unit=kda?'状态槽':swa?'SWA Page':'FULL Page';
+  const members=entries.filter(e=>e.parts.some(p=>parts.includes(p))).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+  const buffers=members.flatMap(e=>e.parts);
+  const regionCount=buffers.reduce((sum,p)=>sum+p.ids.length,0);
+  const stride=parts.reduce((sum,p)=>sum+asuBytes(p),0);
+  const tensorList='['+parts.map(p=>p.raw).join(', ')+']';
+  const mini='<span class="sh-mini" aria-hidden="true">'+parts.map(p=>'<i style="'+tone(p)+'"></i>').join('')+'</span>';
+  const layers=g.ids.map((id,i)=>'<button type="button" data-shard="'+i+'" aria-label="Shard '+i+'，模型层 L'+id+'" title="Shard '+i+' · L'+id+'">'+
+   (n<=4?'Shard '+i+' · ':'')+'L'+id+mini+'</button>').join('');
+  const cols=Math.ceil(n/Math.ceil(n/18)),narrow=Math.ceil(n/Math.ceil(n/7));
+  for(const b of root.querySelectorAll('[data-store]'))b.setAttribute('aria-pressed',+b.dataset.store===index);
+  const len=sgExamples[model].pageSize;
+  const viewName=kda?'1 个状态槽的快照':'1 个 '+unit+'（'+len+' 个 token）';
+  const indexCount=p=>p.name.endsWith('Indexer')&&p.page?p.page.slots/sgExamples[model].indexPageSize:1;
+  const originCount=Math.max(...parts.map(indexCount));
+  const source=low?'mem_cache/hybrid_cache/hybrid_pool_assembler.py:630–656':
+   kda?'mem_cache/hybrid_cache/linker_pool_assembler.py:555–581':
+   swa?'mem_cache/hybrid_cache/linker_pool_assembler.py:278–308':
+   model===0?'mem_cache/hybrid_cache/linker_pool_assembler.py:675–719':'mem_cache/hybrid_cache/linker_pool_assembler.py:404–452';
+  const layoutCode=low?'slots_per_page = page_size // ratio\nindex_pages_per_full_page = slots_per_page // key.page_slots\n…\nbuffer[: full_pages * index_pages_per_full_page]\n.view(torch.uint8)\n.reshape(full_pages, -1)':
+   kda?'buffers = [(pool.mamba_cache.temporal, *pool.mamba_cache.conv) for pool in pools]':
+   swa?'components=[[*swa_info.buffers, *draft_swa_buffers]],':
+   model===0?'components=[[buffers[layer] for layer in active]],':'components=[[*kvcache.index_k_with_scale_buffer, *draft_indexer_buffers]],';
+  const split=buffers.some(p=>!parts.includes(p)||p.ids.length!==n);
+  const sourceSteps=[
+   ['SGLang 组织'+(kda?'状态槽':'缓存页'),layoutCode,source+' · 相对 python/sglang/srt/'],
+   ['UCM 按池名排序，按层生成片段列表','ordered = tuple(sorted(entries, key=lambda entry: str(entry.name)))\n…\nshard_size = sum(tensor_sizes)', 'ucm/integration/sglang/ucm_direct_linker.py:434–487'],
+   ['Linker 提交 Buffer 地址和长度','self.adapter.register_device_pools(self._pool_metadata())\n…\n(int(buffer.data_ptr()), int(buffer.nbytes))','ucm/integration/sglang/ucm_direct_linker.py:212、389–431'],
+   ['Adapter 按地址和长度去重，配置 Store','store_config["tensor_size_list"] = tensor_size_list\n…\nstore_config["shard_size"] = shard_size\nstore_config["block_size"] = payload_size\n…\nstore_config["gpu_kv_buffer_addrs"] = [\n    address for address, _ in device_buffers\n]\nstore_config["gpu_kv_buffer_sizes"] = [size for _, size in device_buffers]','ucm/integration/sglang/ucm_direct_store_adapter.py:550–591、596–683、859–890'],
+   ['ASU 批量注册设备内存，保留每个区域的句柄','status = RegisterKVCaches(registrations.data(), registrations.size());\n…\nauto status = client_->RegisterRegions(regions, registeredRegions);','ucm/store/asu/cc/asu_store.cc:333–340、479–517'],
+   ['Linker 按 Buffer 基址和步长计算读写地址','pointer_matrix = (\n    locations[:, None] * layout.strides[None, :] + layout.bases[None, :]\n)','ucm/integration/sglang/ucm_direct_linker.py:598–610'],
+   ['读写时用片段地址和原始长度查找句柄，按对齐后的偏移定位对象','offset += AlignUp(config_.tensorSizes[index], kv::kAlignmentBytes);\n…\nentry.buffer.region.size = config_.tensorSizes[tensorIndex];\n…\nentry.buffer.handle = FindPersistentHandle(entry.buffer.region);','ucm/store/asu/cc/asu_store.cc:690–706、872–881、984–1018、1046–1057']
+  ];
+  body.innerHTML='<div class="sh-block"><header><h3>1 个 '+unit+(kda?'快照':'')+' → 1 个 Block · '+n+' 个 Shard</h3><code>'+g.name+'</code></header>'+
+   '<div class="sh-strip" style="--cols:'+cols+';--narrow:'+(n<=4?1:narrow)+'" role="group" aria-label="选择 Shard 查看布局">'+layers+'</div>'+
+   '<div class="sh-caption"><small>每格代表一个来源层的 Shard。'+(n>1?'点击层号查看片段和偏移。':'')+'</small>'+
+   '<small>UCM 原始 Block <b>'+fmt(g.size*n)+'</b>　ASU 占用 <b>'+fmt(stride*n)+'</b></small></div></div>'+
+   '<div class="sh-focus" aria-live="polite"></div>'+
+   '<div class="sh-registration"><h3>初始化时 · ASU 注册整段 GPU Buffer</h3>'+
+   '<div class="sh-register"><div><strong>UCM Linker</strong><small>'+buffers.map(p=>p.name+' × '+p.ids.length).join(' ＋ ')+'</small></div>'+
+   '<span class="sh-arrow">→</span><div><strong>ASU · RegisterRegions()</strong><small>一次批量提交 '+regionCount+' 个地址范围</small></div>'+
+   '<span class="sh-arrow">→</span><div><strong>'+regionCount+' 个 MR Handle</strong><small>每个已注册区域返回一个句柄</small></div></div>'+
+   (split?'<small>当前池拆成多个 Store。注册时每个 Store 都传入所属池的全部 Buffer，包括其他分组的层。上图按单个 Store 统计。</small>':'')+
+   '</div>'+
+   '<details class="sh-detail"><summary>查看当前 Store 的注册参数和源码</summary>'+
+   '<p>本例中 Linker 的 page_size = '+(kda?'1 个状态槽':len+' 个 token')+'。UCM 传给 ASU 的大小均以字节计，尚未对齐。</p>'+
+   '<code>tensor_layout = "sglang_l1"\ntensor_size_list = '+tensorList+'\nshard_size = '+g.size+'\nblock_size = '+g.size*n+'</code>'+
+   '<small>tensor_size_list 列出一个 Shard 的各片段长度。gpu_kv_buffer_addrs 和 gpu_kv_buffer_sizes 分别记录整个 Buffer 视图的起始地址和长度，由运行实例提供。</small>'+
+   '<p>上图按各 Buffer 均非空且地址范围互不重复计算注册区域数。读写时，FindPersistentHandle() 根据片段地址和长度找到覆盖它的已注册区域，复用该区域的句柄。</p>'+
+   '<p><b>如何定位本次读写的地址？</b>　用 n 表示实际分配的'+(kda?'状态槽号':unit+' 页号')+'，从 0 开始编号。下式按本例连续布局计算，各片段的基址分别取自对应的 Buffer。</p>'+
+   '<code>'+parts.map(p=>p.name+' 地址 = 基址 + n × '+fmt(p.raw)).join('\n')+'</code>'+
+   (originCount>1?'<small>每个 FULL Page 对应 '+originCount+' 个连续的 Indexer Page，起始索引页号为 n × '+originCount+'。reshape 后按 FULL Page 定位整个片段。</small>':'')+'<ol>'+
+    sourceSteps.map(([title,code,path])=>'<li>'+title+'<code>'+code.replaceAll('>','&gt;')+'</code><small>'+path+'</small></li>').join('')+'</ol></details>';
+  function focusShard(shard){
+   const layer=g.ids[shard],start=shard*stride;
+   for(const b of body.querySelectorAll('[data-shard]'))b.setAttribute('aria-pressed',+b.dataset.shard===shard);
+   let offset=start;
+   const rows=parts.map((p,i)=>{
+    const isIndex=p.name.endsWith('Indexer');
+    const count=indexCount(p);
+    const pad=asuBytes(p)-p.raw,at=offset;
+    offset+=asuBytes(p);
+    const label=isIndex?'Indexer Page':kda?'状态槽':swa?'SWA Page':'KV Page';
+    const cellText=kda?(p.name==='KDA Conv'?'卷积历史':'递归状态'):
+     isIndex?sgExamples[model].indexPageSize+' 个向量':(p.page?.slots??len)+' 个 KV 向量';
+    const cells=('<span>'+cellText+'</span>').repeat(count);
+    const desc=kda?'取同一个状态槽中的分量':count>1?'每格 1 页 · 每页 '+fmt(p.raw/count):
+     isIndex?'每个向量覆盖 '+(sgExamples[model].kpool??p.page.ratio)+' 个 token':'每个向量占 '+fmt(p.page?.record??p.glm.row);
+    const transfer=count>1?count+' 个连续页合成 1 个片段':kda?'1 个状态分量对应 1 个片段':'1 页对应 1 个片段';
+    return '<div class="sh-row" style="'+tone(p)+'">'+
+     '<div class="sh-box"><span class="sh-role">HBM · '+p.name+' · '+count+' 个 '+label+'</span><div class="sh-pages">'+cells+'</div><small>'+desc+'</small></div>'+
+     '<span class="sh-arrow">→</span><div class="sh-box"><span class="sh-role">UCM · 片段 '+i+' · '+p.name+'</span><strong>'+fmt(p.raw)+'</strong><small>'+transfer+'</small></div>'+
+     '<span class="sh-arrow">→</span><div class="sh-box sh-offset"><span class="sh-role">ASU · Block 内偏移 '+fmt(at)+'</span><strong>'+fmt(asuBytes(p))+'</strong><small>'+ (pad?'含尾部填充 '+fmt(pad):'无需填充')+'</small>'+(pad?'<i class="sh-pad"></i>':'')+'</div></div>'
+   }).join('');
+   const packed=parts.map(p=>{
+    const pad=asuBytes(p)-p.raw;
+    return '<span style="'+tone(p)+'">'+p.name+' · '+fmt(p.raw)+'</span>'+
+     (pad?'<i class="sh-pad" title="填充 '+fmt(pad)+'" role="img" aria-label="填充 '+fmt(pad)+'"></i>':'')
+   }).join('');
+   body.querySelector('.sh-focus').innerHTML='<header class="sh-top"><h3>Shard '+shard+' · L'+layer+' · '+viewName+'</h3>'+
+    '<small>ASU 起点 = '+shard+' × '+number(stride)+' = '+fmt(start)+'</small></header>'+
+    '<div class="sh-rail">'+rows+'</div>'+
+    '<div class="sh-layout sh-caption"><strong>ASU 中的 Shard '+shard+' · 按偏移顺序排列</strong><small>'+
+     (g.size!==stride?'<i class="sh-pad"></i> 填充 '+fmt(stride-g.size):'无需填充')+'</small></div>'+
+    '<div class="sh-packed">'+packed+'</div>'+
+    '<div class="sh-size"><span>tensor_size_list　<code>'+tensorList+'</code></span><span>UCM Shard　<b>'+fmt(g.size)+'</b></span><span>ASU Shard　<b>'+fmt(stride)+'</b></span></div>'+
+    '<small>UCM 传入各片段独立的地址和长度。ASU 按 512 B 逐片段对齐，读写时只取原始字节。</small>'
+  }
+  for(const b of body.querySelectorAll('[data-shard]'))b.onclick=()=>focusShard(+b.dataset.shard);
+  focusShard(g.family==='deepseek_v4_c2'?1:0)
+ }
+ for(const b of root.querySelectorAll('[data-store]'))b.onclick=()=>draw(+b.dataset.store);
+ draw(Math.max(0,stores.findIndex(g=>g.family==='deepseek_v4_c1')))
+}
+
+function storeMath(g){
+ const shard=g.parts.reduce((n,p)=>n+asuBytes(p),0);
+ const n=g.ids.length;
+ return '<div class="storemath"><small>'+(g.family==='mamba'?'一个状态槽的快照':'一个缓存页')+'对应一个 Store 对象</small>'+
+  '<div>原始　'+number(g.size)+' × '+n+' = <b>'+fmt(g.size*n)+'</b></div>'+
+  '<div>ASU　'+number(shard)+' × '+n+' = <b>'+fmt(shard*n)+'</b></div>'+
+  '<small>单分片 ASU　'+(g.parts.length>1?g.parts.map(p=>number(asuBytes(p))).join(' + ')+' = ':'')+fmt(shard)+'</small></div>'
+}
+function show(){
+ const on=$('link').checked,d=on&&$('draft').checked,r=on&&model===1&&$('replay').checked;
+ renderPrecision('sg',r);
+ $('draft').disabled=$('replay').disabled=!on;
+ $('replayLabel').hidden=model!==1;
+ $('draftName').textContent=['Packed MTP','Packed DSpark','单层 Packed NextN'][model];
+ tabs.forEach((t,i)=>t.setAttribute('aria-pressed',i===model));
+ $('flags').textContent=on?['--enable-unified-cache-external-linker',d?(model===1?'--speculative-algorithm DSPARK --speculative-dspark-block-size 5':'假设传入单层 Draft 池'):'',r?'--enable-encoder-swa-bounded-replay':''].filter(Boolean).join('  '):'未启用 External Linker';
+ const {layers,pools}=layout(model,d,r),blocked=on&&model===0&&d;
+ const stores=on&&!blocked?storeLayout(pools):[];
+ const entries=on&&!blocked?deviceEntries(pools):[];
+ const total=on?pools.reduce((a,p)=>a+p.ids.length,0):0;
+ const extra=on?pools.filter(p=>p.draft).reduce((a,p)=>a+p.ids.length,0):0;
+ $('summary').innerHTML=blocked?'<p class="warn">本地版本的 FULL + MAMBA 路径拒绝 Packed MTP。关闭此选项可查看主模型布局。</p>':'<div class="stats">'+[['模型层数',layers.length],['SGLang 池条目',entries.length],['Draft 片段',extra],['导出片段合计',total],['UCM Store 数',stores.length]].map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('')+'</div>';
+ const view=$('view');
+ const mapping=sgPageMapping(pools);
+ if(blocked||!on){
+  view.innerHTML=(blocked?'':'<section>当前没有通过 External Linker 向 UCM 导出缓存。模型仍会使用设备端缓存。</section>')+mapping;
+  return
+ }
+ const dot=p=>'<em style="background:'+p.color+'"></em>'+p.name;
+ const at=i=>pools.filter(p=>p.ids.includes(i));
+ const note=model===0?'每四层中的前三层保存 KDA 状态，第四层保存 DSA 缓存。最后的 L44 属于 KDA。':model===1?(r?'窗口缓存由重放重建，主模型和 Draft 均不导出 SWA。':'C2 在 L2、L8、L14 保存，C1 在 L20 保存。'+(d?' Draft 0～2 与 L0～2 打包，L37～39 提供前向特征。':'')):'21 层独立计算 Top-K，57 层复用结果。External Linker 关闭了共享层的 Indexer 省略优化，全部 78 层均导出 Indexer。'+(d?' Draft 0 与 L0 打包，无独立 Draft 分片。':'');
+ view.innerHTML='<section><h2>逐层查看</h2><div class="mode"><button>类型等宽</button><button>ASU 存储大小</button><button>原始传输大小</button></div><small id="basis"></small><div id="tip" hidden></div><div class="legend">'+pools.map(p=>'<span>'+dot(p)+'</span>').join('')+'</div><div class="grid">'+layers.map(i=>'<button class="cell" data-i="'+i+'">L'+i+'<span class="bars">'+at(i).map(p=>'<i style="background:'+p.color+'"></i>').join('')+'</span></button>').join('')+'</div><aside id="detail" aria-live="polite"></aside></section>';
+ const shards=stores.reduce((n,g)=>n+g.ids.length,0);
+ view.insertAdjacentHTML('afterbegin','<section id="stores"><header><h2>④ UCM Store 明细</h2><b>每个 rank · '+stores.length+' 个 Store · '+shards+' 个分片</b></header>'+
+ '<small>每个 Bundle 对应一个 Store。按索引来源、层映射和片段大小分组。编号仅用于页面定位，名称按原始字节数推算。</small>'+
+ '<div class="storegrid">'+stores.map(g=>'<article class="storecard"><header><strong>'+g.label+'</strong><b>'+g.ids.length+' 个分片</b></header>'+
+ '<code>'+g.name+'</code><div class="legend">'+g.parts.map(p=>'<span>'+dot(p)+'</span>').join('')+'</div>'+
+ '主模型层号　'+ranges(g.ids)+storeMath(g)+'</article>').join('')+'</div>'+
+ (extra?'<p>Draft 跟随对应的主模型层打包。包含 Draft 的层单独分组，组内同时保存主模型与 Draft 数据。</p>':'')+'</section>');
+ const nativeRows=entries.map(e=>{
+  const count=e.parts.reduce((n,p)=>n+p.ids.length,0);
+  return '<tr><td><code>'+e.name+'</code><small>索引来源　'+e.source+'</small></td><td>'+ranges(e.ids)+'</td><td><div class="legend">'+e.parts.map(p=>'<span>'+dot(p)+(p.draft?'（随 L'+ranges(p.ids)+'）':'')+'</span>').join('')+'</div></td><td>'+count+'</td></tr>'
+ }).join('');
+ view.insertAdjacentHTML('afterbegin','<section><header><h2>① SGLang 原生缓存池</h2><b>'+entries.length+' 个 DevicePoolEntry</b></header>'+
+ '<small>按 SGLang 导出给 Linker 的池条目统计。每个条目可以包含多个 Buffer。'+(model===1&&r?'窗口由重放重建，此处不列未导出的 SWA 池。':'')+'</small>'+
+ '<table class="native"><thead><tr><th>池名 / 索引来源</th><th>主模型层号</th><th>缓存内容</th><th>片段数</th></tr></thead><tbody>'+nativeRows+'</tbody></table><p>'+note+'</p></section>'+sgFormula(pools,dot)+mapping+
+ '<section><header><h2>② Pool 到 Store 的映射</h2><b>'+entries.length+' 个池条目 → '+stores.length+' 个 Store</b></header>'+
+ '<small>沿箭头查看分组。索引来源和层映射相同的池先合并，再按每层的片段布局拆分。窄屏可左右滑动。</small>'+poolDiagram(entries,stores)+'</section><section id="sgShards"></section>');
+ shardView(stores,entries);
+ bindSourceJumps(view);
+ const cells=[...view.querySelectorAll('.cell')],tip=$('tip');
+ const totalAt=i=>at(i).reduce((n,p)=>n+bytes(p),0);
+ function info(i){
+  const src=i<2?i:2+4*Math.floor((i-2)/4);
+  const top=model===2?(src===i?' · 独立计算 Top-K':' · 复用 L'+src+' 的 Top-K'):'';
+  const where=stores.filter(g=>g.ids.includes(i)).map(g=>g.label+' / 分片 '+g.ids.indexOf(i));
+  return '<strong>L'+i+' · '+(mode===1?'ASU 占用':'原始传输')+top+'</strong><div class="which">'+(where.join('　')||'无导出分片')+'</div>'+
+   at(i).map(p=>'<div class="amount"><span>'+dot(p)+'</span><span>'+fmt(bytes(p))+'</span></div>').join('')+
+   '<div class="amount"><span>'+(at(i).some(p=>p.name.startsWith('KDA'))?'每个状态槽合计':'本层每页合计')+'</span><span>'+fmt(totalAt(i))+'</span></div>'
+ }
+ function pick(i){
+  selected=i;
+  cells.forEach((c,j)=>c.classList.toggle('active',j===i));
+  $('detail').innerHTML=info(i)
+ }
+ function hover(i,c){
+  tip.innerHTML=info(i);tip.hidden=false;
+  const box=c.getBoundingClientRect();
+  tip.style.left=Math.max(4,Math.min(innerWidth-tip.offsetWidth-6,box.left+box.width/2-tip.offsetWidth/2))+'px';
+  tip.style.top=(box.top>tip.offsetHeight+10?box.top-tip.offsetHeight-7:box.bottom+7)+'px'
+ }
+ const hide=()=>tip.hidden=true;
+ window.onscroll=window.onresize=hide;
+ cells.forEach((c,i)=>{
+  c.onclick=()=>pick(i);
+  c.onmouseenter=c.onfocus=()=>hover(i,c);
+  c.onmouseleave=c.onblur=hide;
+  c.onkeydown=e=>{if(e.key==='Escape')hide()}
+ })
+ function paint(){
+  hide();
+  const max=Math.max(...layers.map(totalAt));
+  view.querySelector('.grid').classList.toggle('scaled',mode!==0);
+  view.querySelectorAll('.mode button').forEach((b,j)=>{
+   b.setAttribute('aria-pressed',j===mode);b.onclick=()=>{mode=j;paint()}
+  });
+  $('basis').textContent=['色块等宽，悬停显示原始字节数。','每个片段按 512 B 向上对齐。','按 Linker 原始字节数绘制，未计 ASU 对齐。'][mode]+
+   (mode?' 同一模型内按最大层统一缩放，灰色为剩余刻度。':'')+
+   (model===0?' DSA 按页，KDA 按状态槽。':' 按缓存页计算。')+'点击层号固定明细。';
+  cells.forEach((c,i)=>{
+   c.querySelectorAll('i').forEach((bar,j)=>bar.style.flex=mode?'0 0 '+(100*bytes(at(i)[j])/max)+'%':'1');
+   c.setAttribute('aria-label','L'+i+' '+at(i).map(p=>p.name+' '+fmt(bytes(p))).join('，')+' 合计 '+fmt(totalAt(i)))
+  });
+  pick(selected)
+ }
+ paint()
+}
+// vLLM cache-spec estimate. A page is per layer, not an ASU shard.
+// Names identify the example layout. Payload and Scale types come from the
+// same per-component specs used by the size calculator.
+const profiles={
+ sg:[['DSA + KDA'],['KVLayout.V4'],['SGLang · DSA']],
+ cuda:[['BF16 MLA','SM100 · FP8'],['SM90 · fp8_ds_mla','SM100 · MXFP8','SM100 · MXFP8','SM100 · NVFP4'],['BF16 MLA','fp8_ds_mla']],
+ asc:[['A5 · SFA','A5 · SFA'],['A5 Packed','FlashMLA Mega'],['A5 · SFA','A5 · SFA']]
+};
+function renderPrecision(engine,replay=false){
+ const fixed=engine==='sg',box=$(fixed?'sgPrecision':'format');
+ const columns=[
+  [fixed?'DSA KV':'MLA KV',fixed?'DSA Indexer':'KPool Indexer','KDA 状态'],
+  ['SWA','C1/C2 KV','C1/C2 Indexer'],
+  ['MLA KV','Indexer']
+ ][model];
+ const keys=[['MLA KV','KPool Indexer'],['SWA','C1 KV','C1 Indexer'],['MLA KV','Indexer']][model];
+ box.style.setProperty('--cols',columns.length);
+ const rows=profiles[engine][model].map((name,i)=>{
+  // Precision labels are descriptive only for the SGLang samples.
+  const cfg=fixed?null:cacheLayout(model,engine,i);
+  const cells=fixed?[
+   [['BF16','无量化 Scale'],['FP8','Scale FP32']],
+   [['FP8 + BF16 RoPE',replay?'Replay 不导出':'Scale E8M0'],['FP8 + BF16 RoPE','Scale E8M0'],['FP4','Scale E8M0']],
+   [['BF16','含 BF16 RoPE'],['FP8','Scale FP32']]
+  ][model]:keys.map(key=>{
+   const {type,rope,scale}=component(cfg,key);
+   const value=type+(rope&&type!=='BF16'?' + BF16 RoPE':'');
+   let info=scale?'Scale '+scale:rope?'含 BF16 RoPE':type==='FP8'?'页内无分组 Scale':'无量化 Scale';
+   return [value,info];
+  });
+  if(model===0)cells.push(['卷积 BF16','递归 FP32']);
+  const body=cells.map(([value,info],j)=>'<span class="prec-cell"><span class="prec-key">'+columns[j]+'</span><span class="prec-val">'+value+'</span><small>'+info+'</small></span>').join('');
+  if(fixed)return '<div class="prec-row"><span class="prec-name">'+name+'</span>'+body+'</div>';
+  const description=cells.map(([value,info],j)=>columns[j]+' '+value+' '+info).join('，');
+  return '<label class="prec-row"><span class="prec-name"><input type="radio" name="layout" value="'+i+'" aria-label="'+name+'，'+description+'" '+(i?'':'checked')+'>'+name+'</span>'+body+'</label>';
+ }).join('');
+ const note=model===0&&!fixed?'KPool 尾部环使用 '+(engine==='asc'?'FP32':'BF16')+'，保存未完成聚合的 K 和门控分数。':
+  model===1&&!fixed?'C2 压缩器环使用 FP32。'+(engine==='asc'?'L20 折叠索引沿用 Indexer 的精度。':''):'';
+ box.innerHTML='<legend>缓存布局（示例）<small>'+(fixed?'设备端示例':'选择一行切换布局')+' · 数据精度与缩放因子（Scale）精度分开标注</small></legend>'+
+  '<div class="prec-row prec-head" aria-hidden="true"><span>布局</span>'+columns.map(h=>'<span>'+h+'</span>').join('')+'</div>'+rows+
+  (note?'<small class="prec-note">'+note+'</small>':'');
+}
+const vcolors=['#27b5a5','#7394fc','#e8ab48','#b78add','#ef8082','#81cfe8','#c7d966'];
+const up=(n,a)=>Math.ceil(n/a)*a;
+const number=n=>n.toLocaleString('en-US');
+const sizeText=n=>n>=1048576?(n/1048576).toFixed(2)+' MiB':n>=1024?(n/1024).toFixed(2)+' KiB':fmt(n);
+const fullGLM52=[0,1,...Array.from({length:19},(_,i)=>2+i*4)];
+function estimate(m,t,f,tp,copies,align){
+ return estimatePages(cacheLayout(m,'cuda',f,tp,align),t,copies)
+}
+function estimateA5(m,t,f,tp,copies){
+ return estimatePages(cacheLayout(m,'asc',f,tp),t,copies)
+}
+function estimatePages(cfg,t,copies){
+ const {m,block,asc,f,tp}=cfg,rows=[],steps=[];
+ const ids=Array.from({length:[45,40,78][m]},(_,i)=>i);
+ const pages=Math.ceil(t/block);
+ function add(name,layerIds,units=pages,unit='页'){
+  const spec=component(cfg,name),page=spec.raw,count=layerIds.length;
+  rows.push({...spec,name,layerIds,count,ids:ranges(layerIds).replaceAll('<wbr>',''),page,units,unit,
+   total:count*page*units,color:vcolors[rows.length]});
+  return page
+ }
+ const step=(title,formula)=>steps.push({title,formula});
+ let note,stride,blocks,equation,allocation;
+ if(m===0){
+  const {conv,rec,state,kv,heads}=cfg;
+  const mla=ids.filter(i=>i%4===3),kda=ids.filter(i=>i%4!==3);
+  const main=add('MLA KV',mla),idx=add(asc?'KPool Indexer':'Indexer',mla);
+  if(asc){
+   add('KDA Temporal',kda,copies,'个状态槽');
+   add('KDA Conv',kda,copies,'个状态槽');
+  }else add('KDA 状态',kda,copies,'个状态槽');
+  const tail=add(asc?'KPool 尾部环':'Indexer 尾部环',mla,1,'环');
+  step('① 每层 KDA 原始状态','卷积 '+number(conv)+' + 递归 '+number(rec)+' = '+fmt(state));
+  if(asc)step('② 主块长','cache_config.block_size = '+number(block)+' tokens');
+  else step('② 主块长（tokens）','对齐(⌈'+number(state)+' ÷ '+kv+'⌉, '+cfg.align+') = '+number(block));
+  step('③ 每层主缓存页数','⌈'+number(t)+' ÷ '+number(block)+'⌉ = '+number(pages));
+  note='模型每 4 层中第 4 层使用 MLA，其余层使用 KDA。TP'+tp+' 下每个 rank 有 '+heads+' 个 KDA 头。状态槽数来自上方输入，默认只保留当前状态。';
+  if(asc){
+   const scaleStride=block/cfg.index_kpool*get_dtype_size('float32');
+   const align=f?1:1024*scaleStride/gcd(1024,scaleStride);
+   const small=up(Math.max(idx,tail),align);
+   stride=12*main+11*small;blocks=pages+3*copies+1;
+   equation='12 × '+number(main)+' + 11 × '+number(small);
+   allocation='34 层 KDA 分成 12、11、11 层三组，与 11 层 MLA 共用 12 个主槽，每槽 '+fmt(main)+'。Indexer 与尾部环共用 11 个小槽，取较大页'+(f?'。':'，按 '+fmt(align)+' 补齐（1,024 B 与每页 Scale 字节数的最小公倍数）。')+'<br>块数 = '+pages+' 个全文块 + 3 组 × '+copies+' 个 KDA 状态槽 + 1 个尾部块。';
+  }else note+=' 块长按上方粒度向上对齐，假设没有更大的用户块长或额外内核约束。';
+ }else if(m===1){
+  const {swaBlock}=cfg,windowPages=Math.ceil(t/swaBlock)-Math.floor(Math.max(0,t-128)/swaBlock);
+  const sw=add('SWA',ids,windowPages),c1=[20],c2=[2,8,14];
+  let one=add('C1 KV',c1)+add('C1 Indexer',c1);
+  const two=add('C2 KV',c2)+add('C2 Indexer',c2);
+  if(asc)one+=add('折叠索引',c1);
+  const ring=add('C2 压缩器环',c2,1,'环');
+  step('① 全文页数','⌈'+number(t)+' ÷ '+block+'⌉ = '+number(pages));
+  step('② SWA 窗口覆盖','末尾 '+Math.min(t,128)+' tokens 覆盖 '+windowPages+' 个 '+swaBlock+'-token 页');
+  step('③ 每页的 KV 向量数和 Indexer 向量数','C1 两种向量各 '+block+' 个，C2 各 '+block+' ÷ 2 = '+block/2+' 个');
+  note='40 层都保存 SWA。模型中 L20 提供 C1，L2、L8、L14 提供 C2，其余层复用来源层的长缓存。SWA 只算序列末尾 128 个 token 覆盖的整页，Prefill 峰值可能更高。';
+  if(asc){
+   const slot2=Math.max(ring,sw,two),slot1=Math.max(sw,one);
+   stride=3*slot2+slot1;blocks=pages+10*windowPages+1;
+   equation='3 × '+number(slot2)+' + '+number(slot1);
+   allocation='3 个 C2 槽各取长缓存（含索引）、SWA、压缩器环中的最大值。1 个 C1 槽取长缓存（含两种索引）和 SWA 的较大值。40 层 SWA 按每组 4 层分成 10 组。<br>块数 = '+pages+' 个全文块 + 10 组 SWA × '+windowPages+' 页 + 1 个压缩器状态块。';
+   note+=' L20 额外保存折叠索引。这里只计注意力缓存，不含 Engram 等额外状态。';
+  }
+ }else{
+  const main=add('MLA KV',ids),idx=add('Indexer',fullGLM52);
+  step('① 每层页数','⌈'+number(t)+' ÷ '+block+'⌉ = '+number(pages));
+  step('② 每个 KV 向量',fmt(main/block)+'，含 512 维潜向量和 64 维 RoPE');
+  step('③ 独立索引','78 层 − 57 层共享 Top-K = 21 层');
+  note='模型 indexer_types 指定 21 层独立计算索引，vLLM 跳过 57 层共享索引，例如 L3～5 复用 L2。SGLang v1.0.0 开启 External Linker 时导出全部 78 层 Indexer。';
+  if(asc){
+   stride=78*main+21*idx;blocks=pages;
+   equation='78 × '+number(main)+' + 21 × '+number(idx);
+   allocation='主模型使用统一 FULL 块表，假设无额外填充。每个块包含 78 份 KV 和 21 份独立索引。';
+   note='本例 78 层均保存 KV。跳过 Top-K 计算且在 indexer_types 中标为 shared 的 57 层不创建 Indexer。其余 21 层假设精度相同。';
+  }
+ }
+ return {cfg,rows,steps,block,note,stride,blocks,equation,allocation,total:rows.reduce((s,r)=>s+r.total,0)}
+}
+// Ascend 950DT, vllm-ascend 81ab92e04. No PP, PCP, DCP or draft.
+let a5=false;
+function gcd(a,b){return b?gcd(b,a%b):a}
+// A5 source excerpts are from vllm-ascend 81ab92e04 and vLLM 1c9ba07d4a.
+// Results always use the same component specs and page totals as the table.
+function a5Sources(result){
+ const {cfg,block,rows}=result,{m,f,tp,heads,conv,rec,state,kv}=cfg;
+ const steps=[],get=name=>rows.find(r=>r.name===name);
+ const core='core/kv_cache_interface.py',dsv='models/deepseek_v41/cache_config.py';
+ const glm='models/glm5next/kv_cache.py',kda='vllm/model_executor/layers/mamba/mamba_utils.py';
+ function step(name,title,why,value,code,source){
+  const id=name?' id="a5src'+rows.indexOf(get(name))+'"':'';
+  steps.push('<li'+id+' tabindex="-1"><div><strong>'+(name?name+' · ':'')+title+'</strong><p>'+why+'</p><b>'+value+'</b></div>'+
+   '<div><code>'+code+'</code><small>'+source+'</small></div></li>')
+ }
+ const perPage=(name,count)=>{
+  const r=get(name);
+  return number(count)+' × '+number(r.record)+' = '+fmt(r.page)+' / 页'
+ };
+ const example=get(m===1?'C2 Indexer':m===0?'KPool Indexer':'MLA KV');
+ const ratio=[4,2,1][m];
+ step(null,'每页大小由什么决定？',
+  'block_size 是每页的原始 token 数，tokens_per_state 是每个向量覆盖的 token 数。两者相除得到 num_states。'+
+   '本例只有一个 KV 头。已打包的 Scale 包含在 head_size 中，独立存放的 Scale 才另加。下面以 '+example.name+' 为例。',
+  '('+number(block)+' ÷ '+ratio+') × 1 × '+example.record+' = '+fmt(example.page)+' / 页',
+  'return kernel_block_size // self.tokens_per_state\n…\nself.num_states\n* self.num_kv_heads\n* (self.head_size * get_dtype_size(self.dtype) + self.scale_dim * get_dtype_size(self.scale_dtype))',
+  'vllm/v1/kv_cache_interface.py:263–269 · get_num_kernel_states<br>'+core+':298–307 · AscendMLAAttentionSpec.real_page_size_bytes');
+ if(m===0){
+  step('KDA Temporal','一个状态槽存几个矩阵？',
+   'KDA 按 TP × PCP 拆分。这里 PCP = 1，64 ÷ '+tp+' = '+heads+' 个头。每个头保存一个 128 × 128 的递归矩阵，当前使用 FP32，每个元素 4 B。',
+   heads+' × 128 × 128 × 4 = '+fmt(rec)+' / 状态槽',
+   'recurrent_state_shape = (divide(num_heads, tp_world_size), head_dim, head_dim)',
+   'models/glm5next/kda.py:138–140 · get_kda_parallel_size<br>models/glm5next/model.py:1021–1045<br>'+kda+':160–176、332–355 · kda_state_shape');
+  step('KDA Conv','一个状态槽保留多少历史？',
+   'Q、K、V 三路投影在本卡各有 '+number(heads*128)+' 个通道。卷积核长 4，关闭投机时 num_spec = 0，保留 3 个历史位置。每个 BF16 元素占 2 B。',
+   '3 × '+number(heads*128*3)+' × 2 = '+fmt(conv)+' / 状态槽<br>两个状态合计 '+fmt(state)+' / 状态槽',
+   'conv_dim = proj_size + 2 * proj_k_size\nconv_state_shape = cls._orient_conv_shape(\n    divide(conv_dim, tp_world_size), conv_kernel_size - 1 + num_spec\n)',
+   kda+':347–354 · kda_state_shape');
+ }
+ if(m!==1){
+  const main=get('MLA KV'),rope=m===0?0:64;
+  step('MLA KV','一个向量如何打包？',
+   '当前选用 SFA C8 的 QSFA 布局。512 个量化值占 512 B，每 128 维共用一个 FP32 Scale，共 16 B。'+(rope?'另外保存 64 个 BF16 RoPE 元素，占 128 B。':'本例 RoPE 维度为 0。')+'每个 token 对应一个 KV 向量。',
+   '512 + '+rope+' × 2 + (512 ÷ 128) × 4 = '+fmt(main.record)+' / KV 向量<br>'+perPage(main.name,block),
+   'scale_metadata_bytes = (kv_lora_rank // tile_size) * get_dtype_size(torch.float32)\nreturn kv_lora_rank + qk_rope_head_dim * get_dtype_size(torch.bfloat16) + scale_metadata_bytes',
+   'attention/utils.py:77、308–319 · get_sfa_qsfa_packed_head_dim<br>attention/sfa_v1.py:1064–1082 · 选择打包宽度<br>attention/mla_v1.py:338–359 · _get_kv_cache_format<br>core/kv_cache_dtype_handlers.py:21–41 · Fp8AscendHandler');
+ }
+ if(m===0){
+  const minimum=Math.ceil(state/kv);
+  step(null,'为什么主块长是 '+number(block)+' tokens？',
+   'MLA 和 KDA 共用主槽。先算容纳一个 KDA 状态槽至少需要多少个 KV 向量，再对齐到 128 和 4 × 16 的最小公倍数 128。C8 分支将更大的请求块长限制到这个覆盖值。',
+   '⌈'+number(state)+' ÷ '+kv+'⌉ = '+number(minimum)+'<br>⌈'+number(minimum)+' ÷ 128⌉ × 128 = '+number(block)+' tokens',
+   'alignment_tokens = math.lcm(kernel_block_size, index_kpool * 16)\nmin_block_size = cdiv(mamba_raw_page_size, attn_token_page_size)\n…\nc8_block_size = alignment_tokens * cdiv(min_block_size, alignment_tokens)',
+   'patch/platform/patch_mamba_config.py:86–149 · verify_and_update_config');
+  step('KPool Indexer','每页聚合后保存多少个向量？',
+   'index_kpool = 4，每页保存 '+number(block)+' ÷ 4 = '+number(block/4)+' 个 Indexer 向量。'+(f?'BF16 直接保存 128 个元素，128 × 2 = 256 B，不存 Scale。':'FP8 数据占 128 B，另存一个 FP32 Scale，共 132 B。'),
+   perPage('KPool Indexer',block/4),
+   'scale_dim=1 if self.dtype in (torch.float8_e4m3fn, torch.int8) else 0,\n…\ntokens_per_state=self.compress_ratio,',
+   glm+':101–114 · get_kv_cache_spec<br>models/glm5next/attention.py:111–119 · 指定 Indexer 精度');
+  step('KPool 尾部环','未完成聚合的数据存在哪里？',
+   '环容量等于聚合比加投机预留位置。本例为 4 + 0。每个位置保存 K 和门控分数，各 128 个 FP32 元素。页数增加时，环容量保持不变。',
+   '2 × 4 × 128 × 4 = '+fmt(get('KPool 尾部环').page)+' / 环',
+   'return compress_ratio + lookahead\n…\nreturn 2 * self.ring_capacity * self.head_size * get_dtype_size(self.dtype)',
+   glm+':22–36、161–171 · get_kpool_tail_ring_capacity<br>'+core+':561–568 · AscendIndexerKPoolTailSpec');
+ }else if(m===1){
+  step('SWA','滑窗一页占多少字节？',
+   (f?'FlashMLA 直接采用 FLASHMLA_SWA_BYTES。512 B 数据加 16 B 缩放因子，共 528 B。':'A5 Packed 保存 512 B FP8 数据，每 32 维配一个 BF16 Scale，额外 16 × 2 = 32 B。')+'窗口覆盖多少页单独估算。',
+   perPage('SWA',cfg.swaBlock),
+   f?'FLASHMLA_SWA_BYTES = 528\n…\nhead_size = FLASHMLA_SWA_BYTES':'head_size += (head_size // 32) * torch.bfloat16.itemsize\ndtype = torch.uint8',
+   'models/deepseek_v41/model.py:875–885 · 读取块长<br>'+dsv+':47、105–129 · make_swa_cache_spec<br>core/kv_cache_compat.py:67–71 · SlidingWindowMLASpec<br>vllm/v1/kv_cache_interface.py:244–269、649–653 · 单页大小');
+  for(const ratio of [1,2]){
+   const prefix='C'+ratio,slots=block/ratio;
+   const count='每页 '+block+' ÷ '+ratio+' = '+slots+' 个';
+   step(prefix+' KV','压缩后每页保存多少个 KV 向量？',
+    count+' KV 向量。512 维 FP4 数据占 256 B。'+(f?'FlashMLA 使用 FLASHMLA_LONG_BYTES，每个向量含 32 B 缩放因子，共 288 B。':'每 16 维配一个 BF16 Scale，额外 32 × 2 = 64 B，共 320 B。'),
+    perPage(prefix+' KV',slots),
+    (f?'FLASHMLA_LONG_BYTES = 288\n…\nhead_size = FLASHMLA_LONG_BYTES':'head_size = head_size // 2 + (head_size // 16) * torch.bfloat16.itemsize')+'\n…\ntokens_per_state=compress_ratio,',
+    dsv+':48、131–153 · make_mla_cache_spec');
+   step(prefix+' Indexer','同一页的索引占多少字节？',
+    count+' Indexer 向量。每个向量将 128 个 FP4 元素打包成 64 B，另有 128 ÷ 32 = 4 个单字节 Scale，共 68 B。',
+    perPage(prefix+' Indexer',slots),
+    'scale_dim = head_size // 32\nhead_size //= 2\n…\ntokens_per_state=compress_ratio,',
+    dsv+':156–177 · make_index_cache_spec');
+  }
+  step('折叠索引','为什么 L20 还要多算一页索引？',
+   '本例把 L20 设为候选索引来源层。A5 另建一个缓存，每 8 个 Indexer 向量打包成一组，每组 8 × 68 = 544 B。分组不减少总字节数。',
+   '('+block+' ÷ 8) × 544 = '+fmt(get('折叠索引').page)+' / 页',
+   'head_size=INDEX_FOLD_ROWS * (INDEX_HEAD_DIM // 2 + INDEX_HEAD_DIM // 32),\n…\ntokens_per_state=INDEX_FOLD_ROWS,',
+   dsv+':46、180–191 · make_folded_index_cache_spec<br>models/deepseek_v41/model.py:715–745 · 从配置读取来源层<br>models/deepseek_v41/indexer.py:128–136 · 创建条件');
+  step('C2 压缩器环','每个 C2 来源层保留多少状态？',
+   '压缩比为 2 时，压缩器为 KV 和门控分数预留 32 个位置。每个位置保存两组 512 维 FP32 数据。C1 不创建此环。',
+   '32 × 2 × 512 × 4 = '+fmt(get('C2 压缩器环').page)+' / 环',
+   'block_size=STATE_RING_ROWS,\nnum_kv_heads=1,\nhead_size=2 * self.width,\ndtype=torch.float32,',
+   'models/deepseek_v41/compressor.py:30–53 · 状态缓存<br>'+dsv+':39 · STATE_RING_ROWS = 32<br>vllm/v1/kv_cache_interface.py:244–269、649–653 · 单环大小');
+ }else{
+  step('Indexer','每个有独立索引的层占多少？',
+   '本例 DCP = 1，索引不分片也不额外复制。每个 token 保存一个 Indexer 向量。'+(f?'采用 BF16，每个向量 128 × 2 = 256 B。':'FP8 的 128 B 数据加一个 4 B 的 FP32 Scale，共 132 B。'),
+   perPage('Indexer',block),
+   'num_heads_per_page = (self.block_size // self.indexer_cp_size) * self.num_kv_heads\nreturn num_heads_per_page * self.state_content_size_bytes',
+   core+':444–458 · AscendSFAIndexerCacheSpec<br>attention/indexer.py:412–419、488–539 · _build_cache_spec / customize_spec');
+  step(null,'为什么 KV 有 78 层，Indexer 只有 21 层？',
+   '主模型层同时跳过 Top-K 计算且在 indexer_types 标为 shared 时，Ascend 跳过 Indexer 初始化。层号取自本页的模型配置示例。',
+   get('MLA KV').count+' 层 − '+(get('MLA KV').count-get('Indexer').count)+' 层复用 = '+get('Indexer').count+' 层独立索引',
+   'if not skip_topk:\n    return False\n…\nreturn isinstance(indexer_type, str) and indexer_type.lower() == "shared"',
+   'patch/worker/patch_deepseek_v2.py:56–73 · _should_skip_indexer_init');
+ }
+ return '<details class="sourceGuide" id="a5Source"><summary>跟着源码算一遍 · '+tabs[m].textContent+'</summary>'+
+  '<p>每一步都代入当前配置，并附对应的源码摘录。路径默认相对 vllm_ascend/（81ab92e04），以 vllm/ 开头的是上游 vLLM（1c9ba07d4a）。</p>'+
+  '<ol class="sourceSteps">'+steps.join('')+'</ol></details>'
+}
+function a5Basis({cfg,rows}){
+ const example=[
+  '45 层中，11 层保存 MLA，34 层保存 KDA。index_kpool = 4，TP = '+cfg.tp+'，PCP = 1，关闭投机解码。请求块长取 128，最终块长由下方源码分支确定。',
+  '块长和滑窗均取 128 tokens。L2、L8、L14 提供 C2，L20 提供 C1 和折叠索引。'+
+   '按序列末尾的窗口估算 SWA 页数，当前覆盖 '+rows[0].units+' 页。',
+  '块长取 128 tokens，DCP = 1。按 78 个 KV 层和 21 个独立 Indexer 层计算。'
+ ][cfg.m];
+ return '<div class="a5basis"><p><b>示例配置</b>'+example+'</p>'+
+  '<p><b>源码计算</b>页面用 JavaScript 复现当前配置命中的源码分支。// 表示整除，cdiv 表示向上取整除法。单层大小已含格式内的 Scale，未计共享槽填充。'+
+  '点击缓存项下方的“查看源码”，可核对公式和文件位置。</p>'+
+  '<p><b>请求估算</b>用单层大小乘页数、状态槽数或环数，再乘来源层数。'+(cfg.m===2?'':'有环形缓存的层各按一个环计。')+'未读取 NPU 的实际分配。</p></div>'
+}
+function a5Pool(result){
+ const {cfg,stride,blocks,equation,allocation,total,rows}=result;
+ const {m,f,block}=cfg;
+ const page=name=>rows.find(r=>r.name===name).page;
+ let layout,code,source;
+ if(m===0){
+  const idx=page('KPool Indexer'),tail=page('KPool 尾部环');
+  layout='主槽取 MLA 页与 KDA 状态槽的较大值，max('+number(page('MLA KV'))+', '+number(cfg.state)+') = '+fmt(page('MLA KV'))+'。'+
+   '小槽先取 max('+number(idx)+', '+number(tail)+')。'+(f?'BF16 索引没有额外 Scale，直接使用 '+fmt(idx)+'。':
+   'FP8 索引每页的 Scale 占 '+fmt(block)+'，尾部环每个位置占 1,024 B。按照两者的最小公倍数向上补齐。');
+  code='layout.main_slot_count * layout.main_page_size + layout.small_slot_count * layout.small_page_size + draft_bytes';
+  source='models/glm5next/cache_config.py:101–154、324–345、348–396、433–442 · get_glm5_next_pool_bytes_per_block';
+ }else if(m===1){
+  const sw=page('SWA'),ring=page('C2 压缩器环');
+  const long1=page('C1 KV')+page('C1 Indexer')+page('折叠索引');
+  const long2=page('C2 KV')+page('C2 Indexer');
+  layout='同一物理槽中，先合计长缓存，再与共用该槽的 SWA 和压缩器环取最大值。'+
+   'C2 槽 = max('+[long2,sw,ring].map(number).join(', ')+') = '+fmt(Math.max(long2,sw,ring))+'。'+
+   'C1 槽 = max('+[long1,sw].map(number).join(', ')+') = '+fmt(Math.max(long1,sw))+'，长缓存含折叠索引。';
+  code='capacity = max(\n    kv_bytes + index_bytes + folded_bytes,\n    *(specs[name].unpadded_page_size_bytes for name in aliases),\n)\n…\nreturn sum(page_sizes)';
+  source='models/deepseek_v41/cache_config.py:219–256、280–308、342–371 · get_layer_tuples / get_deepseek_v41_pool_bytes_per_block';
+ }else{
+  layout='本页按单个 FULL 组、无额外填充估算。实际分配由上游 vLLM 处理。按层布局时，取各组中层步长之和的最大值。按块布局时，取最大的组页长再对齐。';
+  code='return super()._get_pool_bytes_per_block(vllm_config, native_groups)\n…\nbytes_per_block = max(group.page_size_bytes for group in kv_cache_groups)\n…\nreturn round_up(bytes_per_block, math.lcm(*alignments))';
+  source='core/kv_cache_config_builder.py:383–413 · 通用路径<br>vllm/v1/core/kv_cache_planning.py:170–210、438–455 · _get_kv_cache_bytes_per_block';
+ }
+ return '<section class="a5pool"><header><h2>A5 单请求块池占用估算</h2><b>'+sizeText(stride*blocks)+'</b></header>'+
+ '<div class="vsteps"><div><b>单个物理块 · '+(m===2?'按示例估算':'按源码分组')+'</b><code>'+equation+' = '+fmt(stride)+'</code></div>'+
+ '<div><b>请求块数 · 估算</b><code>'+number(blocks)+' × '+number(stride)+' = '+fmt(blocks*stride)+'</code></div></div>'+
+ '<p>'+allocation+'</p><small>已包含上表的缓存数据。按此布局折算，填充和未用槽位共占 '+fmt(blocks*stride-total)+'，两项无需相加。</small>'+
+ '<details class="sourceGuide" id="a5PoolSource"><summary>物理块怎么分配？为什么请求占用是估算？</summary><ol class="sourceSteps">'+
+ '<li><div><strong>每个物理块占多少？</strong><p>'+layout+'</p><b>'+equation+' = '+fmt(stride)+'</b></div>'+
+ '<div><code>'+code+'</code><small>'+source+'</small></div></li>'+
+ '<li><div><strong>实际块池由显存预算决定</strong><p>这里按一个请求的页数、分组和状态保留量折算为 '+blocks+' 个块。运行时规划器按各阶段可用显存除以每块字节数，再取最小值。实际调度、前缀命中及预留空间都会影响占用。</p>'+
+ '<b>未读取 num_blocks，无法给出设备实测值。</b></div><div><code>min(\n    memory // block_bytes\n    for block_bytes, memory in zip(bytes_per_block, stage_memory)\n)</code>'+
+ '<small>vllm/v1/core/kv_cache_planning.py:1380–1386 · 规划阶段的块数</small></div></li></ol></details></section>'
+}
+function formulaGuide(){
+ return '<div class="readmath"><b>单个向量的数据大小</b> = 维度 × 位宽 ÷ 8　<span>·</span>　<b>单个向量的 Scale 开销</b> = 量化维度 ÷ Group Size × 每个 Scale 的字节数'+
+  '<small>8 bit = 1 B。每页向量数 = 块长 ÷ 压缩比。KV 向量和 Indexer 向量分别计算大小，再按页对齐。KDA 按状态槽计算，环形缓存按环计算。</small></div>';
+}
+function recordSize(r){return r.record?'<small>'+fmt(r.record)+' / '+r.vector+'</small>':''}
+function cacheFormula(r){
+ const fields=r.params.map(([label,value,meaning])=>'<div><dt>'+label+' <b>'+value+'</b></dt><dd>'+meaning+'</dd></div>').join('');
+ const math=r.lines.map(([label,expr,value])=>'<div class="mathline"><span>'+label+'</span><code>'+expr+' = <strong>'+fmt(value)+'</strong></code></div>').join('');
+ return '<div class="mathcaption">'+r.heading+'</div>'+math+(r.pad?'<small>¹ Scale 区含 1 B 填充。</small>':'')+
+  '<details class="operands" data-item="'+r.name+'"><summary>参数含义与来源</summary><dl>'+fields+'</dl></details>';
+}
+function updateV(){
+ const t=$('tokens').valueAsNumber,c=$('copies').valueAsNumber;
+ if(!$('tokens').validity.valid||!t||(model===0&&(!$('copies').validity.valid||!c))){
+  $('vresult').innerHTML='<p class="warn">序列长度请输入 1～1,048,576 的整数，KDA 状态槽数请输入 1～1,024 的整数。</p>';return
+ }
+ const result=(a5?estimateA5:estimate)(model,t,Number($('format').querySelector('input:checked').value),+$('tp').value,c,+$('align').value);
+ const {rows,steps,block,note,total}=result;
+ const openSources=[...$('vresult').querySelectorAll('.sourceGuide[open]')].map(d=>d.id);
+ const opened=[...$('vresult').querySelectorAll('.operands[open]')].map(d=>d.dataset.item);
+ const parallel=model===0?'TP'+$('tp').value:(a5&&model===1?'TP1':'TP8');
+ const pct=r=>100*r.total/total;
+ const formula=rows.map((r,i)=>'<tr><td><em style="background:'+r.color+'"></em><strong>'+r.name+'</strong>'+recordSize(r)+'<small>'+r.count+' 层</small>'+(a5?sourceButton('a5',i,r.name):'')+'</td><td>'+(a5?a5Formula(r.trace):cacheFormula(r))+'</td><td>'+fmt(r.page)+'<small>× '+number(r.units)+' '+r.unit+' × '+r.count+' 层</small></td><td><strong>'+sizeText(r.total)+'</strong><small>'+fmt(r.total)+'</small></td></tr>').join('');
+ $('vresult').innerHTML='<section class="vtotal"><header><div><h2>'+tabs[model].textContent+(a5?' · A5 单请求缓存估算':' · 缓存页合计')+'</h2><small>'+number(t)+' tokens　/　主块长 '+block+' tokens　/　'+parallel+' 单卡估算</small></div><div><strong>'+sizeText(total)+'</strong><br><small>'+fmt(total)+'</small></div></header>'+
+ (a5?'<p>最后一页未写满也按整页计算。KDA 按状态槽数计算，环形缓冲区按环数计算。</p>':'')+
+ '<div class="vtrack">'+rows.map(r=>'<span title="'+r.name+' '+fmt(r.total)+'" style="width:'+pct(r)+'%;background:'+r.color+'"></span>').join('')+'</div><div class="legend">'+rows.map(r=>'<span><em style="background:'+r.color+'"></em>'+r.name+'　'+(pct(r)<0.1?'&lt;0.1':pct(r).toFixed(1))+'%</span>').join('')+'</div></section>'+
+ '<section><header><h2>'+(a5?'Ascend 950DT':'vLLM CUDA')+' 如何计算缓存</h2><small>'+(a5?'单卡 · vllm-ascend 81ab92e04 · vLLM 1c9ba07d4a':'单层单页字节数 × 页数 × 来源层数')+'</small></header>'+
+ (a5?a5Basis(result):'')+
+ (result.cfg.blockTrace?'<div class="a5block">'+a5Formula(result.cfg.blockTrace)+'</div>':'')+
+ '<div class="vsteps">'+steps.map(s=>'<div><b>'+s.title+'</b><code>'+s.formula+'</code></div>').join('')+'</div>'+
+ (a5?'':formulaGuide())+'<table class="vtable"><thead><tr><th>缓存项</th><th>'+(a5?'单层计算过程 · 按源码执行顺序':'单层计算公式')+'</th><th>'+(a5?'单页 / 状态槽 / 环<small>按源码计算</small>':'每页、状态槽或环的大小')+'</th><th>'+(a5?'各层合计<small>单请求估算</small>':'各层合计')+'</th></tr></thead><tbody>'+formula+'</tbody></table>'+
+ (a5?a5Sources(result):'')+
+ '<aside>'+note+'</aside><details><summary>查看每种缓存的来源层号</summary>'+rows.map(r=>'<p><b>'+r.name+'</b>　'+r.ids.replaceAll('、','、<wbr>')+'</p>').join('')+'</details>'+
+ (a5?'':'<details><summary>vLLM 实际为块池分配多少显存？</summary>'+
+ '<p>上表按单请求的层页求和。vLLM 还会按缓存管理方式、页大小和布局划分 KVCacheGroup，各组共享块池。</p>'+
+ '<p>默认规划器先取各组中最大的单块字节数，并按布局补齐步长。设备块池的预留量为 <b>每块步长 × num_blocks</b>，单请求最大用量则按 <b>每块步长 × 各组最大请求块数之和</b> 估算。</p>'+
+ '<p>本页没有读取运行实例的 KVCacheConfig。混合模型还会受到组间填充、预填充分块和检查点保留策略影响，不能用上表合计直接反推并发上限。</p></details>')+
+ '</section>';
+ if(a5){
+  $('vresult').insertAdjacentHTML('beforeend',a5Pool(result));
+  for(const id of openSources)$(id).open=true;
+  bindSourceJumps($('vresult'));
+ }
+ for(const d of $('vresult').querySelectorAll('.operands'))d.open=opened.includes(d.dataset.item);
+ $('vresult').append(layerChart(rows))
+}
+function layerChart(rows){
+ const numLayers=[45,40,78][model];
+ const chart=document.createElement('section');
+ const all=Array.from({length:numLayers},(_,i)=>{
+  const parts=rows.filter(r=>r.layerIds.includes(i));
+  return {parts,sum:parts.reduce((a,r)=>a+r.total/r.count,0)}
+ });
+ const max=Math.max(...all.map(v=>v.sum));
+ chart.innerHTML='<header><h2>每层缓存占用'+(a5?'估算':'')+'</h2><small>悬停或点击层号 · 同一刻度下比较各层缓存合计</small></header>'+
+  '<div class="legend">'+rows.map(r=>'<span><em style="background:'+r.color+'"></em>'+r.name+'</span>').join('')+'</div>'+
+  '<div class="grid scaled">'+all.map(({sum,parts},i)=>'<button class="cell" aria-label="L'+i+' '+fmt(sum)+'">L'+i+
+    '<span class="bars">'+parts.map(r=>'<i style="background:'+r.color+';flex:0 0 '+(100*r.total/r.count/max)+'%"></i>').join('')+'</span></button>').join('')+'</div><aside></aside>';
+ const cells=chart.querySelectorAll('button');
+ function select(i){
+  const {sum,parts}=all[i];
+  cells.forEach((c,j)=>c.classList.toggle('active',j===i));
+  chart.querySelector('aside').innerHTML='<strong>L'+i+'　'+fmt(sum)+'</strong>　'+parts.map(r=>r.name+' '+fmt(r.total/r.count)).join('　·　')+
+    (model===2&&!fullGLM52.includes(i)?'　·　复用 L'+(2+4*Math.floor((i-2)/4))+' 的 Top-K':'');
+ }
+ cells.forEach((c,i)=>{c.onclick=c.onmouseenter=c.onfocus=()=>select(i)});
+ select([3,2,3][model]);
+ return chart
+}
+function setVModel(){
+ renderPrecision(a5?'asc':'cuda');
+ for(const key of ['tpField','stateField','alignField'])$(key).hidden=model!==0||(a5&&key==='alignField');
+ updateV()
+}
+function framework(v,ascend=false){
+ const changed=a5!==ascend;
+ a5=ascend;
+ $('sglang').hidden=v;$('vllm').hidden=!v;
+ $('ascFoot').hidden=!a5;$('cudaFoot').hidden=a5;
+ $('sgTab').setAttribute('aria-pressed',!v);$('vlTab').setAttribute('aria-pressed',v&&!a5);
+ $('ascTab').setAttribute('aria-pressed',a5);
+ $('version').textContent=a5?'vLLM Ascend · A5 950DT · 81ab92e04':v?'vLLM · 1c9ba07d4a':'SGLang v1.0.0 · 168f85b3a1';
+ if(changed)setVModel();else if(v)updateV();
+}
+$('vlTab').onclick=()=>framework(true);$('sgTab').onclick=()=>framework(false);$('ascTab').onclick=()=>framework(true,true);
+$('vReset').onclick=()=>{$('tokens').value=8192;$('tp').value=8;$('align').value=128;$('copies').value=1;setVModel()};
+for(const key of ['format','tp','align','tokens','copies'])$(key).oninput=updateV;
+document.querySelectorAll('#quick button').forEach(b=>b.onclick=()=>{$('tokens').value=b.dataset.t;updateV()});
+function reset(i){model=i;selected=[3,2,3][i];$('link').checked=true;$('draft').checked=$('replay').checked=false;show()}
+tabs.forEach((t,i)=>t.onclick=()=>{if(model!==i){reset(i);setVModel()}});
+for(const id of ['link','draft','replay'])$(id).onchange=show;
+$('reset').onclick=()=>reset(model);reset(model);setVModel();
+const openAscend=['#ascend','#asc','#a5'].includes(location.hash);
+framework(openAscend||location.hash==='#vllm',openAscend)
+</script></html>
