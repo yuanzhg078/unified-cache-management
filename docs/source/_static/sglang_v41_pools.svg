@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 388" width="960" height="388" role="img" aria-labelledby="title">
+<title id="title">五个设备池如何组成四个 Store</title>
+<style>
+text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc}
+.ink{fill:#182941}
+.muted{fill:#475970}
+.box{fill:#e9eef5}
+.rule{stroke:#afbed1}
+.blue{fill:#195aa9}.blueline{stroke:#195aa9}
+.bluebg{fill:#e0edff}
+.green{fill:#08745c}.greenline{stroke:#08745c}
+.greenbg{fill:#d7f5eb}
+.purple{fill:#6844ac}.purpleline{stroke:#6844ac}
+.purplebg{fill:#eee7ff}
+@media (prefers-color-scheme:dark){
+.bg{fill:#192230}
+.ink{fill:#f2f6fc}
+.muted{fill:#bfcee1}
+.box{fill:#293547}
+.rule{stroke:#647690}
+.blue{fill:#a0caff}.blueline{stroke:#a0caff}
+.bluebg{fill:#213e61}
+.green{fill:#80e6c6}.greenline{stroke:#80e6c6}
+.greenbg{fill:#16473f}
+.purple{fill:#d1baff}.purpleline{stroke:#d1baff}
+.purplebg{fill:#392e56}
+}
+</style>
+<rect x="1" y="1" width="958" height="386" rx="14" class="bg"/>
+<text x="132" y="39" class="ink" font-size="20" text-anchor="middle" font-weight="700">设备池 · 5 个条目</text>
+<text x="424" y="39" class="ink" font-size="20" text-anchor="middle" font-weight="700">按索引和层映射 · 3 组</text>
+<text x="770" y="39" class="ink" font-size="20" text-anchor="middle" font-weight="700">按片段布局 · 4 个 Store</text>
+<path class="rule" d="M24 58 H936" fill="none" stroke-width="2"/>
+<rect x="26" y="95" width="212" height="40" rx="8" class="bluebg"/>
+<text x="132" y="121" class="blue" font-size="18" text-anchor="middle" font-weight="500">SWA（含 Draft）</text>
+<path class="blueline" d="M238 115 C279 115 279 115 315 115" fill="none" stroke-width="2"/>
+<path d="M311 110 l9 5 -9 5Z" class="blue"/>
+<rect x="320" y="85" width="208" height="60" rx="8" class="bluebg"/>
+<text x="424" y="121" class="blue" font-size="18" text-anchor="middle" font-weight="700">SWA · 40 层</text>
+<rect x="26" y="174" width="212" height="40" rx="8" class="greenbg"/>
+<text x="132" y="200" class="green" font-size="18" text-anchor="middle" font-weight="500">C1 KV</text>
+<path class="greenline" d="M238 194 C279 194 279 218 315 218" fill="none" stroke-width="2"/>
+<path d="M311 213 l9 5 -9 5Z" class="green"/>
+<rect x="26" y="222" width="212" height="40" rx="8" class="greenbg"/>
+<text x="132" y="248" class="green" font-size="18" text-anchor="middle" font-weight="500">C1 Indexer</text>
+<path class="greenline" d="M238 242 C279 242 279 218 315 218" fill="none" stroke-width="2"/>
+<path d="M311 213 l9 5 -9 5Z" class="green"/>
+<rect x="320" y="188" width="208" height="60" rx="8" class="greenbg"/>
+<text x="424" y="224" class="green" font-size="18" text-anchor="middle" font-weight="700">C1 · 第 20 层</text>
+<rect x="26" y="277" width="212" height="40" rx="8" class="purplebg"/>
+<text x="132" y="303" class="purple" font-size="18" text-anchor="middle" font-weight="500">C2 KV</text>
+<path class="purpleline" d="M238 297 C279 297 279 321 315 321" fill="none" stroke-width="2"/>
+<path d="M311 316 l9 5 -9 5Z" class="purple"/>
+<rect x="26" y="325" width="212" height="40" rx="8" class="purplebg"/>
+<text x="132" y="351" class="purple" font-size="18" text-anchor="middle" font-weight="500">C2 Indexer</text>
+<path class="purpleline" d="M238 345 C279 345 279 321 315 321" fill="none" stroke-width="2"/>
+<path d="M311 316 l9 5 -9 5Z" class="purple"/>
+<rect x="320" y="291" width="208" height="60" rx="8" class="purplebg"/>
+<text x="424" y="327" class="purple" font-size="18" text-anchor="middle" font-weight="700">C2 · 第 2、8、14 层</text>
+<path class="blueline" d="M528 115 C569 115 569 90 605 90" fill="none" stroke-width="2"/>
+<path d="M601 85 l9 5 -9 5Z" class="blue"/>
+<rect x="610" y="69" width="326" height="42" rx="8" class="bluebg"/>
+<text x="626" y="96" class="blue" font-size="17" text-anchor="start" font-weight="500">主模型 SWA × 37</text>
+<text x="920" y="96" class="blue" font-size="17" text-anchor="end" font-weight="700">NS 100</text>
+<path class="blueline" d="M528 115 C569 115 569 140 605 140" fill="none" stroke-width="2"/>
+<path d="M601 135 l9 5 -9 5Z" class="blue"/>
+<rect x="610" y="119" width="326" height="42" rx="8" class="bluebg"/>
+<text x="626" y="146" class="blue" font-size="17" text-anchor="start" font-weight="500">主模型与 Draft × 3</text>
+<text x="920" y="146" class="blue" font-size="17" text-anchor="end" font-weight="700">NS 101</text>
+<path class="greenline" d="M528 218 C569 218 569 218 605 218" fill="none" stroke-width="2"/>
+<path d="M601 213 l9 5 -9 5Z" class="green"/>
+<rect x="610" y="197" width="326" height="42" rx="8" class="greenbg"/>
+<text x="626" y="224" class="green" font-size="17" text-anchor="start" font-weight="500">C1 KV 与 Indexer × 1</text>
+<text x="920" y="224" class="green" font-size="17" text-anchor="end" font-weight="700">NS 102</text>
+<path class="purpleline" d="M528 321 C569 321 569 321 605 321" fill="none" stroke-width="2"/>
+<path d="M601 316 l9 5 -9 5Z" class="purple"/>
+<rect x="610" y="300" width="326" height="42" rx="8" class="purplebg"/>
+<text x="626" y="327" class="purple" font-size="17" text-anchor="start" font-weight="500">C2 KV 与 Indexer × 3</text>
+<text x="920" y="327" class="purple" font-size="17" text-anchor="end" font-weight="700">NS 103</text>
+</svg>

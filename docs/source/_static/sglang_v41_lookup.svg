@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" width="960" height="350" role="img" aria-labelledby="title">
+<title id="title">单个 rank 的四批串行查询</title>
+<style>
+text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc}
+.ink{fill:#182941}
+.muted{fill:#475970}
+.box{fill:#e9eef5}
+.rule{stroke:#afbed1}
+.blue{fill:#195aa9}.blueline{stroke:#195aa9}
+.bluebg{fill:#e0edff}
+.green{fill:#08745c}.greenline{stroke:#08745c}
+.greenbg{fill:#d7f5eb}
+.purple{fill:#6844ac}.purpleline{stroke:#6844ac}
+.purplebg{fill:#eee7ff}
+@media (prefers-color-scheme:dark){
+.bg{fill:#192230}
+.ink{fill:#f2f6fc}
+.muted{fill:#bfcee1}
+.box{fill:#293547}
+.rule{stroke:#647690}
+.blue{fill:#a0caff}.blueline{stroke:#a0caff}
+.bluebg{fill:#213e61}
+.green{fill:#80e6c6}.greenline{stroke:#80e6c6}
+.greenbg{fill:#16473f}
+.purple{fill:#d1baff}.purpleline{stroke:#d1baff}
+.purplebg{fill:#392e56}
+}
+</style>
+<rect x="1" y="1" width="958" height="348" rx="14" class="bg"/>
+<text x="25" y="36" class="ink" font-size="21" text-anchor="start" font-weight="700">单个 rank 内的提交顺序</text>
+<text x="932" y="36" class="muted" font-size="17" text-anchor="end" font-weight="500">每批先提交 QueryAsync，再等待 Wait 返回</text>
+<path class="rule" d="M24 55 H936" fill="none" stroke-width="2"/>
+<text x="25" y="100" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 100</text>
+<text x="99" y="100" class="ink" font-size="17" text-anchor="start" font-weight="650">SWA</text>
+<rect x="226" y="74" width="156" height="40" rx="8" class="bluebg"/>
+<text x="304" y="100" class="blue" font-size="16" text-anchor="middle" font-weight="700">P1–P6  ·  等待结果</text>
+<path class="blueline" d="M382 94 h10 v53 h6" fill="none" stroke-width="2"/>
+<path class="blue" d="M395 142 l8 5 -8 5Z"/>
+<text x="25" y="153" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 101</text>
+<text x="99" y="153" class="ink" font-size="17" text-anchor="start" font-weight="650">SWA + Draft</text>
+<rect x="403" y="127" width="156" height="40" rx="8" class="bluebg"/>
+<text x="481" y="153" class="blue" font-size="16" text-anchor="middle" font-weight="700">P1–P6  ·  等待结果</text>
+<path class="blueline" d="M559 147 h10 v53 h6" fill="none" stroke-width="2"/>
+<path class="blue" d="M572 195 l8 5 -8 5Z"/>
+<text x="25" y="206" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 102</text>
+<text x="99" y="206" class="ink" font-size="17" text-anchor="start" font-weight="650">C1</text>
+<rect x="580" y="180" width="156" height="40" rx="8" class="greenbg"/>
+<text x="658" y="206" class="green" font-size="16" text-anchor="middle" font-weight="700">P1–P6  ·  等待结果</text>
+<path class="greenline" d="M736 200 h10 v53 h6" fill="none" stroke-width="2"/>
+<path class="green" d="M749 248 l8 5 -8 5Z"/>
+<text x="25" y="259" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 103</text>
+<text x="99" y="259" class="ink" font-size="17" text-anchor="start" font-weight="650">C2</text>
+<rect x="757" y="233" width="156" height="40" rx="8" class="purplebg"/>
+<text x="835" y="259" class="purple" font-size="16" text-anchor="middle" font-weight="700">P1–P4  ·  等待结果</text>
+<path class="rule" d="M24 292 H936" fill="none" stroke-width="2"/>
+<text x="25" y="327" class="ink" font-size="18" text-anchor="start" font-weight="500">第三批返回后，最远候选边界缩至 P4。第四批只提交 4 个 key。</text>
+<text x="933" y="327" class="blue" font-size="18" text-anchor="end" font-weight="700">4 批  /  22 个 key</text>
+</svg>
