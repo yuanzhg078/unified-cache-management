@@ -1,0 +1,256 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 574" width="810" height="430.5" role="img" aria-labelledby="title desc">
+  <title id="title">GLM-5.3-Flash 开启 MTP 时的 45 层与 ASU 分片映射</title>
+  <desc id="desc">每格上方是模型层号，下方是该层在对应 Store 中的分片号。层 43 与 Draft 共用 NS 101 的分片 0。</desc>
+  <style>text{font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#15273e}.h{font-size:22px;font-weight:bold}.k{font-size:18px;font-weight:bold}.s{font-size:15px}</style>
+  <rect width="1080" height="574" fill="#f6f8fc" rx="16"/>
+  <text x="30" y="40" class="h">模型层号 → Store 内分片号</text>
+  <text x="1050" y="39" text-anchor="end" class="s">TP8 · PP1 · EAGLE MTP · 单 rank</text>
+  <g transform="translate(30 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L0</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 0</text>
+  </g>
+  <g transform="translate(115 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L1</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 1</text>
+  </g>
+  <g transform="translate(200 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L2</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 2</text>
+  </g>
+  <g transform="translate(285 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L3</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 0</text>
+  </g>
+  <g transform="translate(370 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L4</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 3</text>
+  </g>
+  <g transform="translate(455 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L5</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 4</text>
+  </g>
+  <g transform="translate(540 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L6</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 5</text>
+  </g>
+  <g transform="translate(625 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L7</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 1</text>
+  </g>
+  <g transform="translate(710 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L8</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 6</text>
+  </g>
+  <g transform="translate(795 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L9</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 7</text>
+  </g>
+  <g transform="translate(880 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L10</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 8</text>
+  </g>
+  <g transform="translate(965 66)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L11</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 2</text>
+  </g>
+  <g transform="translate(30 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L12</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 9</text>
+  </g>
+  <g transform="translate(115 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L13</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 10</text>
+  </g>
+  <g transform="translate(200 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L14</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 11</text>
+  </g>
+  <g transform="translate(285 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L15</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 3</text>
+  </g>
+  <g transform="translate(370 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L16</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 12</text>
+  </g>
+  <g transform="translate(455 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L17</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 13</text>
+  </g>
+  <g transform="translate(540 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L18</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 14</text>
+  </g>
+  <g transform="translate(625 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L19</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 4</text>
+  </g>
+  <g transform="translate(710 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L20</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 15</text>
+  </g>
+  <g transform="translate(795 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L21</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 16</text>
+  </g>
+  <g transform="translate(880 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L22</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 17</text>
+  </g>
+  <g transform="translate(965 143)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L23</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 5</text>
+  </g>
+  <g transform="translate(30 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L24</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 18</text>
+  </g>
+  <g transform="translate(115 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L25</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 19</text>
+  </g>
+  <g transform="translate(200 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L26</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 20</text>
+  </g>
+  <g transform="translate(285 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L27</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 6</text>
+  </g>
+  <g transform="translate(370 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L28</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 21</text>
+  </g>
+  <g transform="translate(455 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L29</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 22</text>
+  </g>
+  <g transform="translate(540 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L30</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 23</text>
+  </g>
+  <g transform="translate(625 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L31</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 7</text>
+  </g>
+  <g transform="translate(710 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L32</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 24</text>
+  </g>
+  <g transform="translate(795 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L33</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 25</text>
+  </g>
+  <g transform="translate(880 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L34</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 26</text>
+  </g>
+  <g transform="translate(965 220)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L35</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 8</text>
+  </g>
+  <g transform="translate(30 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L36</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 27</text>
+  </g>
+  <g transform="translate(115 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L37</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 28</text>
+  </g>
+  <g transform="translate(200 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L38</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 29</text>
+  </g>
+  <g transform="translate(285 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#dceaff"/>
+    <text x="39" y="27" class="k">L39</text>
+    <text x="39" y="51" class="s" style="fill:#235ba4">shard 9</text>
+  </g>
+  <g transform="translate(370 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L40</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 30</text>
+  </g>
+  <g transform="translate(455 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L41</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 31</text>
+  </g>
+  <g transform="translate(540 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L42</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 32</text>
+  </g>
+  <g transform="translate(625 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#ffebc9"/>
+    <text x="39" y="27" class="k">L43</text>
+    <text x="39" y="51" class="s" style="fill:#924700">shard 0</text>
+  </g>
+  <g transform="translate(710 297)" text-anchor="middle">
+    <rect width="78" height="68" rx="7" fill="#d7f3eb"/>
+    <text x="39" y="27" class="k">L44</text>
+    <text x="39" y="51" class="s" style="fill:#106554">shard 33</text>
+  </g>
+  <text x="810" y="325" class="k">L43 + Draft</text>
+  <text x="810" y="349" class="s">共用一个分片，含 4 个片段</text>
+  <g transform="translate(30 390)">
+    <rect width="114" height="46" rx="8" fill="#dceaff"/>
+    <text x="57" y="30" text-anchor="middle" class="k" style="fill:#235ba4">NS 100</text>
+    <text x="136" y="29" class="k">kv_270592x10</text>
+    <text x="385" y="29" class="s">10 个 DSA 层</text>
+    <text x="620" y="29" class="s">Indexer · KV</text>
+  </g>
+  <g transform="translate(30 448)">
+    <rect width="114" height="46" rx="8" fill="#ffebc9"/>
+    <text x="57" y="30" text-anchor="middle" class="k" style="fill:#924700">NS 101</text>
+    <text x="136" y="29" class="k">kv_541184x1</text>
+    <text x="385" y="29" class="s">1 个 DSA 层 + NextN</text>
+    <text x="620" y="29" class="s">Target Indexer · Draft Indexer · Target KV · Draft KV</text>
+  </g>
+  <g transform="translate(30 506)">
+    <rect width="114" height="46" rx="8" fill="#d7f3eb"/>
+    <text x="57" y="30" text-anchor="middle" class="k" style="fill:#106554">NS 102</text>
+    <text x="136" y="29" class="k">mamba_542720x34</text>
+    <text x="385" y="29" class="s">34 个 KDA 层</text>
+    <text x="620" y="29" class="s">Temporal · Conv</text>
+  </g>
+</svg>
