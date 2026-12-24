@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 516" width="1000" height="516" role="img" aria-labelledby="title desc">
+<title id="title">四个 Store 的页级读写示例</title>
+<desc id="desc">SWA 假设写入 P7 至 P9，查询命中 P7 和 P8，只读 P8。C1 和 C2 各读前八页。</desc>
+<style>text{font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#18354b}</style>
+<rect width="1000" height="516" rx="16" fill="#f6f9fc"/>
+<text x="32" y="42" font-size="25" font-weight="700" text-anchor="start" style="fill:#18354b">同一个请求，两次访问 ASU</text>
+<text x="968" y="42" font-size="16" font-weight="500" text-anchor="end" style="fill:#18354b">示例分布，非逐页实测</text>
+<text x="301" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P1</text>
+<text x="379" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P2</text>
+<text x="457" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P3</text>
+<text x="535" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P4</text>
+<text x="613" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P5</text>
+<text x="691" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P6</text>
+<text x="769" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P7</text>
+<text x="847" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P8</text>
+<text x="925" y="85" font-size="17" font-weight="700" text-anchor="middle" style="fill:#18354b">P9</text>
+<text x="32" y="125" font-size="18" font-weight="700" text-anchor="start" style="fill:#18354b">首次 PUT</text>
+<text x="32" y="164" font-size="15" font-weight="500" text-anchor="start" style="fill:#18354b">保留完整页</text>
+<text x="243" y="125" font-size="16" font-weight="600" text-anchor="end" style="fill:#18354b">swa1、swa2</text>
+<rect x="265" y="98" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="301" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="343" y="98" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="379" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="421" y="98" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="457" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="499" y="98" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="535" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="577" y="98" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="613" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="655" y="98" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="691" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="733" y="98" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="769" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="811" y="98" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="847" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="889" y="98" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="925" y="124" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<text x="243" y="171" font-size="16" font-weight="600" text-anchor="end" style="fill:#18354b">C1、C2</text>
+<rect x="265" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="301" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="343" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="379" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="421" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="457" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="499" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="535" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="577" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="613" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="655" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="691" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="733" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="769" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="811" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="847" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<rect x="889" y="144" width="72" height="40" rx="6" fill="#d2e4fa"/>
+<text x="925" y="170" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">写入</text>
+<path d="M32 207 L968 207" stroke="#526c80" stroke-width="1.6" fill="none"/>
+<text x="32" y="259" font-size="18" font-weight="700" text-anchor="start" style="fill:#18354b">再次 Exist</text>
+<text x="32" y="298" font-size="15" font-weight="500" text-anchor="start" style="fill:#18354b">只查到 P8</text>
+<text x="243" y="259" font-size="16" font-weight="600" text-anchor="end" style="fill:#18354b">swa1、swa2</text>
+<rect x="265" y="232" width="72" height="40" rx="6" fill="#ffe4b5"/>
+<text x="301" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">未命中</text>
+<rect x="343" y="232" width="72" height="40" rx="6" fill="#ffe4b5"/>
+<text x="379" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">未命中</text>
+<rect x="421" y="232" width="72" height="40" rx="6" fill="#ffe4b5"/>
+<text x="457" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">未命中</text>
+<rect x="499" y="232" width="72" height="40" rx="6" fill="#ffe4b5"/>
+<text x="535" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">未命中</text>
+<rect x="577" y="232" width="72" height="40" rx="6" fill="#ffe4b5"/>
+<text x="613" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">未命中</text>
+<rect x="655" y="232" width="72" height="40" rx="6" fill="#ffe4b5"/>
+<text x="691" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">未命中</text>
+<rect x="733" y="232" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="769" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="811" y="232" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="847" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="889" y="232" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="925" y="258" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<text x="243" y="305" font-size="16" font-weight="600" text-anchor="end" style="fill:#18354b">C1、C2</text>
+<rect x="265" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="301" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="343" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="379" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="421" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="457" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="499" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="535" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="577" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="613" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="655" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="691" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="733" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="769" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="811" y="278" width="72" height="40" rx="6" fill="#b8e7da"/>
+<text x="847" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">命中</text>
+<rect x="889" y="278" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="925" y="304" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<path d="M32 341 L968 341" stroke="#526c80" stroke-width="1.6" fill="none"/>
+<text x="32" y="393" font-size="18" font-weight="700" text-anchor="start" style="fill:#18354b">恢复 GET</text>
+<text x="32" y="432" font-size="15" font-weight="500" text-anchor="start" style="fill:#18354b">恢复到 P8</text>
+<text x="243" y="393" font-size="16" font-weight="600" text-anchor="end" style="fill:#18354b">swa1、swa2</text>
+<rect x="265" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="301" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="343" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="379" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="421" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="457" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="499" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="535" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="577" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="613" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="655" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="691" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="733" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="769" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<rect x="811" y="366" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="847" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="889" y="366" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="925" y="392" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<text x="243" y="439" font-size="16" font-weight="600" text-anchor="end" style="fill:#18354b">C1、C2</text>
+<rect x="265" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="301" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="343" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="379" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="421" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="457" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="499" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="535" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="577" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="613" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="655" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="691" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="733" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="769" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="811" y="412" width="72" height="40" rx="6" fill="#e2d9f6"/>
+<text x="847" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">读回</text>
+<rect x="889" y="412" width="72" height="40" rx="6" fill="#e5ebf1"/>
+<text x="925" y="438" font-size="16" font-weight="600" text-anchor="middle" style="fill:#18354b">—</text>
+<text x="32" y="494" font-size="16" font-weight="500" text-anchor="start" style="fill:#18354b">每行合并展示两组操作相同的 Store。横线表示该步未操作。P10 未满一页，未列出。</text>
+
+</svg>

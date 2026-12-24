@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" width="960" height="350" role="img" aria-labelledby="title desc">
+<title id="title">P3 的 C2 对象内第 8 层的读写位置</title>
+<desc id="desc">三个 shard 对应第 2、8、14 层。第 8 层的 KV 对齐后占 75,264 字节，Indexer 从对象内 159,232 字节处开始。</desc>
+<style>
+text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc}
+.ink{fill:#182941}
+.muted{fill:#475970}
+.box{fill:#e9eef5}
+.rule{stroke:#afbed1}
+.blue{fill:#195aa9}.blueline{stroke:#195aa9}
+.bluebg{fill:#e0edff}
+.green{fill:#08745c}.greenline{stroke:#08745c}
+.greenbg{fill:#d7f5eb}
+.purple{fill:#6844ac}.purpleline{stroke:#6844ac}
+.purplebg{fill:#eee7ff}
+@media (prefers-color-scheme:dark){
+.bg{fill:#192230}
+.ink{fill:#f2f6fc}
+.muted{fill:#bfcee1}
+.box{fill:#293547}
+.rule{stroke:#647690}
+.blue{fill:#a0caff}.blueline{stroke:#a0caff}
+.bluebg{fill:#213e61}
+.green{fill:#80e6c6}.greenline{stroke:#80e6c6}
+.greenbg{fill:#16473f}
+.purple{fill:#d1baff}.purpleline{stroke:#d1baff}
+.purplebg{fill:#392e56}
+}
+</style>
+<rect x="1" y="1" width="958" height="348" rx="14" class="bg"/>
+<text x="26" y="37" class="ink" font-size="21" font-weight="600" text-anchor="start">P3 的 C2 对象  ·  NS 103</text>
+<text x="934" y="37" class="muted" font-size="18" font-weight="600" text-anchor="end">3 个 shard × 83,968 B = 251,904 B</text>
+<rect x="26" y="56" width="296" height="48" rx="7" class="box"/>
+<text x="174" y="87" class="muted" font-size="18" font-weight="600" text-anchor="middle">第 2 层  ·  shard 0</text>
+<rect x="332" y="56" width="296" height="48" rx="7" class="purplebg"/>
+<text x="480" y="87" class="purple" font-size="18" font-weight="600" text-anchor="middle">第 8 层  ·  shard 1</text>
+<rect x="638" y="56" width="296" height="48" rx="7" class="box"/>
+<text x="786" y="87" class="muted" font-size="18" font-weight="600" text-anchor="middle">第 14 层  ·  shard 2</text>
+<path d="M332 109 L26 147 M628 109 L934 147" class="purpleline" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="480" y="137" class="purple" font-size="17" font-weight="600" text-anchor="middle">第 8 层的两个片段（示意）</text>
+<rect x="26" y="154" width="562" height="83" rx="7" class="purplebg"/>
+<rect x="596" y="154" width="338" height="83" rx="7" class="bluebg"/>
+<text x="307" y="185" class="purple" font-size="18" font-weight="600" text-anchor="middle">KV  ·  buffer[1] 中的 P3</text>
+<text x="307" y="216" class="purple" font-size="18" font-weight="600" text-anchor="middle">74,880 B 数据 + 384 B 对齐填充</text>
+<text x="765" y="185" class="blue" font-size="18" font-weight="600" text-anchor="middle">Indexer  ·  buffer[1] 中的 P3</text>
+<text x="765" y="216" class="blue" font-size="18" font-weight="600" text-anchor="middle">8,704 B 数据</text>
+<text x="26" y="266" class="muted" font-size="17" font-weight="600" text-anchor="start">起点 83,968 B</text>
+<text x="592" y="266" class="blue" font-size="17" font-weight="600" text-anchor="middle">Indexer 起点 159,232 B</text>
+<text x="934" y="266" class="muted" font-size="17" font-weight="600" text-anchor="end">终点 167,936 B（不含）</text>
+<text x="480" y="319" class="ink" font-size="19" font-weight="600" text-anchor="middle">这一层实际读写 83,584 B，加上填充后占用 83,968 B。</text>
+</svg>
