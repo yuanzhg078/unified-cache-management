@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 364" width="960" height="364" role="img" aria-labelledby="title">
+<title id="title">六页候选边界逐轮筛选</title>
+<style>
+text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc}
+.ink{fill:#182941}
+.muted{fill:#475970}
+.box{fill:#e9eef5}
+.rule{stroke:#afbed1}
+.blue{fill:#195aa9}.blueline{stroke:#195aa9}
+.bluebg{fill:#e0edff}
+.green{fill:#08745c}.greenline{stroke:#08745c}
+.greenbg{fill:#d7f5eb}
+.purple{fill:#6844ac}.purpleline{stroke:#6844ac}
+.purplebg{fill:#eee7ff}
+@media (prefers-color-scheme:dark){
+.bg{fill:#192230}
+.ink{fill:#f2f6fc}
+.muted{fill:#bfcee1}
+.box{fill:#293547}
+.rule{stroke:#647690}
+.blue{fill:#a0caff}.blueline{stroke:#a0caff}
+.bluebg{fill:#213e61}
+.green{fill:#80e6c6}.greenline{stroke:#80e6c6}
+.greenbg{fill:#16473f}
+.purple{fill:#d1baff}.purpleline{stroke:#d1baff}
+.purplebg{fill:#392e56}
+}
+</style>
+<rect x="1" y="1" width="958" height="362" rx="14" class="bg"/>
+<text x="24" y="36" class="ink" font-size="21" text-anchor="start" font-weight="700">每轮查询后，哪些位置还能作为前缀终点？</text>
+<text x="933" y="36" class="muted" font-size="17" text-anchor="end" font-weight="500">✓  保留　　–  已排除</text>
+<text x="247" y="80" class="muted" font-size="18" text-anchor="middle" font-weight="700">P1</text>
+<text x="333" y="80" class="muted" font-size="18" text-anchor="middle" font-weight="700">P2</text>
+<text x="419" y="80" class="muted" font-size="18" text-anchor="middle" font-weight="700">P3</text>
+<text x="505" y="80" class="green" font-size="18" text-anchor="middle" font-weight="700">P4</text>
+<text x="591" y="80" class="muted" font-size="18" text-anchor="middle" font-weight="700">P5</text>
+<text x="677" y="80" class="muted" font-size="18" text-anchor="middle" font-weight="700">P6</text>
+<text x="25" y="80" class="muted" font-size="17" text-anchor="start" font-weight="500">已查到的组</text>
+<text x="750" y="80" class="muted" font-size="17" text-anchor="start" font-weight="500">本轮结果</text>
+<text x="25" y="122" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 100</text>
+<text x="99" y="122" class="ink" font-size="17" text-anchor="start" font-weight="650">SWA</text>
+<rect x="209" y="96" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M241 116 h12" fill="none" stroke-width="2"/>
+<rect x="295" y="96" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M325 116 l6 6 11 -13" fill="none" stroke-width="2"/>
+<rect x="381" y="96" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M413 116 h12" fill="none" stroke-width="2"/>
+<rect x="467" y="96" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M497 116 l6 6 11 -13" fill="none" stroke-width="2"/>
+<rect x="553" y="96" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M585 116 h12" fill="none" stroke-width="2"/>
+<rect x="639" y="96" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M669 116 l6 6 11 -13" fill="none" stroke-width="2"/>
+<text x="750" y="122" class="ink" font-size="17" text-anchor="start" font-weight="500">P2、P4、P6 存在</text>
+<text x="25" y="173" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 101</text>
+<text x="99" y="173" class="ink" font-size="17" text-anchor="start" font-weight="650">SWA + Draft</text>
+<rect x="209" y="147" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M241 167 h12" fill="none" stroke-width="2"/>
+<rect x="295" y="147" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M327 167 h12" fill="none" stroke-width="2"/>
+<rect x="381" y="147" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M413 167 h12" fill="none" stroke-width="2"/>
+<rect x="467" y="147" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M497 167 l6 6 11 -13" fill="none" stroke-width="2"/>
+<rect x="553" y="147" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M585 167 h12" fill="none" stroke-width="2"/>
+<rect x="639" y="147" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M669 167 l6 6 11 -13" fill="none" stroke-width="2"/>
+<text x="750" y="173" class="ink" font-size="17" text-anchor="start" font-weight="500">P4、P6 存在</text>
+<text x="25" y="224" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 102</text>
+<text x="99" y="224" class="ink" font-size="17" text-anchor="start" font-weight="650">C1</text>
+<rect x="209" y="198" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M241 218 h12" fill="none" stroke-width="2"/>
+<rect x="295" y="198" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M327 218 h12" fill="none" stroke-width="2"/>
+<rect x="381" y="198" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M413 218 h12" fill="none" stroke-width="2"/>
+<rect x="467" y="198" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M497 218 l6 6 11 -13" fill="none" stroke-width="2"/>
+<rect x="553" y="198" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M585 218 h12" fill="none" stroke-width="2"/>
+<rect x="639" y="198" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M671 218 h12" fill="none" stroke-width="2"/>
+<text x="750" y="224" class="ink" font-size="17" text-anchor="start" font-weight="500">连续命中 5 页</text>
+<text x="25" y="275" class="muted" font-size="16" text-anchor="start" font-weight="500">NS 103</text>
+<text x="99" y="275" class="ink" font-size="17" text-anchor="start" font-weight="650">C2</text>
+<rect x="209" y="249" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M241 269 h12" fill="none" stroke-width="2"/>
+<rect x="295" y="249" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M327 269 h12" fill="none" stroke-width="2"/>
+<rect x="381" y="249" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M413 269 h12" fill="none" stroke-width="2"/>
+<rect x="467" y="249" width="76" height="40" rx="6" class="greenbg"/>
+<path class="greenline" d="M497 269 l6 6 11 -13" fill="none" stroke-width="2"/>
+<rect x="553" y="249" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M585 269 h12" fill="none" stroke-width="2"/>
+<rect x="639" y="249" width="76" height="40" rx="6" class="box"/>
+<path class="rule" d="M671 269 h12" fill="none" stroke-width="2"/>
+<text x="750" y="275" class="ink" font-size="17" text-anchor="start" font-weight="500">连续命中 4 页</text>
+<path class="rule" d="M24 307 H936" fill="none" stroke-width="2"/>
+<text x="25" y="340" class="green" font-size="18" text-anchor="start" font-weight="650">若所有 rank 都能恢复到 P4，最终命中 4 × 256 = 1024 个 token。</text>
+</svg>
