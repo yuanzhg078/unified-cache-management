@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="275" viewBox="0 0 800 275" role="img">
+<title>DeepSeek V4.1 Flash   /   2590 Tokens，单次 Prefill，max_tokens=1，关闭 Replay</title>
+<rect x="0" y="0" width="800" height="275" rx="12" fill="#f4f7fb"/>
+<g font-family="Arial,Microsoft YaHei,Noto Sans CJK SC,sans-serif">
+<text x="22" y="30" fill="#17324e" text-anchor="start" font-size="17">DeepSeek V4.1 Flash   /   2590 Tokens，单次 Prefill，max_tokens=1，关闭 Replay</text>
+<text x="243" y="64" fill="#52677c" text-anchor="middle" font-size="14">P1</text>
+<text x="298" y="64" fill="#52677c" text-anchor="middle" font-size="14">P2</text>
+<text x="353" y="64" fill="#52677c" text-anchor="middle" font-size="14">P3</text>
+<text x="408" y="64" fill="#52677c" text-anchor="middle" font-size="14">P4</text>
+<text x="463" y="64" fill="#52677c" text-anchor="middle" font-size="14">P5</text>
+<text x="518" y="64" fill="#52677c" text-anchor="middle" font-size="14">P6</text>
+<text x="573" y="64" fill="#52677c" text-anchor="middle" font-size="14">P7</text>
+<text x="628" y="64" fill="#52677c" text-anchor="middle" font-size="14">P8</text>
+<text x="683" y="64" fill="#52677c" text-anchor="middle" font-size="14">P9</text>
+<text x="738" y="64" fill="#52677c" text-anchor="middle" font-size="14">P10</text>
+<text x="16" y="95" fill="#275998" text-anchor="start" font-size="14">PUT</text>
+<text x="95" y="95" fill="#17324e" text-anchor="start" font-size="14">C1、C2 各</text>
+<rect x="219" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="243" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="274" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="298" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="329" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="353" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="384" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="408" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="439" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="463" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="494" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="518" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="549" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="573" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="604" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="628" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="659" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="683" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="714" y="76" width="48" height="27" rx="5" fill="#275998"/>
+<text x="738" y="94" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<text x="16" y="131" fill="#275998" text-anchor="start" font-size="14"></text>
+<text x="95" y="131" fill="#17324e" text-anchor="start" font-size="14">两组 SWA 各</text>
+<rect x="219" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="243" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="274" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="298" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="329" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="353" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="384" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="408" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="439" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="463" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="494" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="518" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="549" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="573" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="604" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="628" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="659" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="683" y="131" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="714" y="112" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="738" y="130" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<text x="16" y="180" fill="#275998" text-anchor="start" font-size="14">GET</text>
+<text x="95" y="180" fill="#17324e" text-anchor="start" font-size="14">C1、C2 各</text>
+<rect x="219" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="243" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="274" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="298" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="329" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="353" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="384" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="408" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="439" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="463" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="494" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="518" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="549" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="573" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="604" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="628" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="659" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="683" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<rect x="714" y="161" width="48" height="27" rx="5" fill="#275998"/>
+<text x="738" y="179" fill="#fff" text-anchor="middle" font-size="14">页</text>
+<text x="16" y="216" fill="#275998" text-anchor="start" font-size="14"></text>
+<text x="95" y="216" fill="#17324e" text-anchor="start" font-size="14">两组 SWA 各</text>
+<rect x="219" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="274" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="329" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="384" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="439" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="494" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="549" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="604" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="659" y="197" width="48" height="27" rx="5" fill="#e2e9f1"/>
+<rect x="714" y="197" width="48" height="27" rx="5" fill="#08796e"/>
+<text x="738" y="215" fill="#fff" text-anchor="middle" font-size="14">尾页</text>
+<text x="18" y="257" fill="#52677c" text-anchor="start" font-size="14">若开启 Encoder Replay，两行 SWA 都省去。C1、C2 仍各写入、读回 10 页。</text>
+</g>
+</svg>
