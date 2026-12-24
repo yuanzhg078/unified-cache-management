@@ -1,0 +1,29 @@
+# GLM-5.3-Flash, local ASU fake transport for linker checks.
+# To share one namespace, replace the mapping with kv_ns_ids: "100".
+ucm_connectors:
+  - ucm_connector_name: UcmPipelineStore
+    ucm_connector_config:
+      store_pipeline: "ASU"
+      storage_backends: "/home/z00591349/linker/test1"
+      asu_mode: "client"
+      asu_client_id: "ucm-sglang-glm53-flash"
+      asu_trans_provider_backend: "fake"
+      asu_fake_backend_path: "/home/z00591349/kvcache/test1"
+      asu_fake_backend_complete_immediately: false
+      asu_ids: [1]
+      kv_ns_ids:
+        dsa: "100"
+        dsamtp: "101"
+        mamba: "102"
+
+      asu_fake_backend_latency_ms: 0
+      asu_fake_backend_worker_threads: 8
+
+      # ASU wait/task timeout and connection recovery.
+      asu_wait_timeout_ms: 5000
+      asu_query_timeout_ms: 500
+      asu_max_error_count: 2
+      asu_client_max_inflight_tasks: 1024
+      asu_transport_max_inflight_tasks: 1024
+      asu_sc: true
+      asu_completion_poll_spin_limit: 16
