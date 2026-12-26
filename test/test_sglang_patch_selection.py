@@ -63,6 +63,7 @@ class PatchSelectionTest(unittest.TestCase):
 
     def test_release_suffixes_select_the_base_patch(self):
         for version, expected in (
+            ("1.0.0+cu130", "v100"),
             ("0.5.20", "v0520"),
             ("0.5.21", "v0521"),
             ("0.5.22+build", "v0521"),
@@ -171,6 +172,7 @@ class PatchSelectionTest(unittest.TestCase):
             patch.dict(
                 sys.modules, {"ucm.integration.sglang.patch.apply_patch": patch_module}
             ),
+            patch.object(importlib, "import_module") as importer,
             self.assertLogs(patch_module.logger, level="ERROR") as logs,
         ):
             loader = Mock()
@@ -178,10 +180,21 @@ class PatchSelectionTest(unittest.TestCase):
                 types.ModuleType("sglang")
             )
             loader.exec_module.assert_called_once()
+            importer.return_value.apply.assert_called_once_with()
             patch_module.install_cache_match_logging.assert_called_once()
         self.assertEqual(len(logs.records), 1)
         self.assertIsNotNone(logs.records[0].exc_info)
         self.assertIn("continuing", logs.output[0])
+
+    def test_v100_native_linker_still_installs_layerwise_selection(self):
+        with (
+            patch.object(importlib.metadata, "version", return_value="1.0.0"),
+            patch.object(patch_module, "_has_native_external_linker", return_value=True),
+            patch.object(importlib, "import_module") as importer,
+        ):
+            patch_module.apply_all_patches()
+            importer.assert_called_once_with("ucm.integration.sglang.patch.v100")
+            importer.return_value.apply.assert_called_once_with()
 
     def test_supported_patch_failure_is_not_hidden(self):
         with (
