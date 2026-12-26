@@ -1378,6 +1378,14 @@ class UcmDirectStoreAdapter:
         )
 
     @_record_interface_duration
+    def submit_node_into(
+        self, transfers: list[UcmLayerTransfer], tasks: list[_StoreTask]
+    ) -> None:
+        """The layerwise worker owns all handles, even on partial submission."""
+        for item in self._prepare_transfers(transfers, is_offload=True):
+            self._submit_dump(item, tasks, prerequisite_handle=0)
+
+    @_record_interface_duration
     def submit_offload(
         self, transfers: list[UcmLayerTransfer], prerequisite_handle: int = 0
     ) -> list[_StoreTask]:

@@ -16,6 +16,7 @@ PATCH_PACKAGE_BY_VERSION = {
     "0.5.20": "v0520",
     "0.5.21": "v0521",
     "0.5.22": "v0521",
+    "1.0.0": "v100",
 }
 
 
@@ -69,7 +70,8 @@ def apply_all_patches() -> None:
         raise RuntimeError(
             f"SGLang version mismatch: expected {expected}, installed {version}."
         )
-    if _has_native_external_linker():
+    package_suffix = patch_package_for(version)
+    if package_suffix != "v100" and _has_native_external_linker():
         logger.info(
             "SGLang %s has native out-of-tree linker support; "
             "skipping compatibility patches.",
@@ -77,7 +79,6 @@ def apply_all_patches() -> None:
         )
         install_cache_match_logging()
         return
-    package_suffix = patch_package_for(version)
     if package_suffix is None:
         logger.warning(
             "No UCM compatibility patch or native external linker support for "

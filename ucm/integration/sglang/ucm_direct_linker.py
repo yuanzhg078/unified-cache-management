@@ -688,12 +688,13 @@ class UcmDirectLinker(UnifiedCacheLinker):
         *,
         for_io: bool,
         lazy_addresses: bool = False,
+        bundles: list[_PoolBundle] | None = None,
     ) -> list[UcmLayerTransfer]:
         by_name = {transfer.name: transfer for transfer in transfers}
         result: list[UcmLayerTransfer] = []
         locations_by_pool: dict[PoolName, np.ndarray] = {}
         cpu_indices: dict[int, torch.Tensor] = {}
-        for bundle in self._bundles:
+        for bundle in self._bundles if bundles is None else bundles:
             members = [(entry, by_name.get(entry.name)) for entry in bundle.entries]
             if any(transfer is None or not transfer.keys for _, transfer in members):
                 continue

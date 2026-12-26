@@ -61,6 +61,7 @@ class PatchSelectionTest(unittest.TestCase):
 
     def test_release_suffixes_select_the_base_patch(self):
         for version, expected in (
+            ("1.0.0+cu130", "v100"),
             ("0.5.20", "v0520"),
             ("0.5.21", "v0521"),
             ("0.5.22+build", "v0521"),
@@ -148,6 +149,16 @@ class PatchSelectionTest(unittest.TestCase):
             patch_module.apply_all_patches()
             importer.assert_not_called()
             patch_module.install_cache_match_logging.assert_called_once_with()
+
+    def test_v100_native_linker_still_installs_layerwise_selection(self):
+        with (
+            patch.object(importlib.metadata, "version", return_value="1.0.0"),
+            patch.object(patch_module, "_has_native_external_linker", return_value=True),
+            patch.object(importlib, "import_module") as importer,
+        ):
+            patch_module.apply_all_patches()
+            importer.assert_called_once_with("ucm.integration.sglang.patch.v100")
+            importer.return_value.apply.assert_called_once_with()
 
     def test_supported_patch_failure_is_not_hidden(self):
         with (
