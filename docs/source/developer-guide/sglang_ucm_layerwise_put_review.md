@@ -4,7 +4,7 @@
 
 本文描述当前工作区的逐层卸载设计，基于 SGLang v1.0.0（`168f85b3a1`）与 UCM `opt_layerwise_put`（`c8d35e76`）。UCLinker 是下文对 SGLang 原生 External Linker 的简称。**首版逐层 PUT 只适配 ASU Store（`store_pipeline: "ASU"`）。** 运行范围为 CUDA、PP1、DCP1、分页缓存、普通及分块 Prefill，覆盖 Eager 和 Breakable CUDA Graph（BCG）。
 
-**评审主线**　每个 rank 为一次有效 Forward 创建一个 `_SavePlan`，每个有效层提交一次通知。一个树节点可以跨越多次 Forward，因此节点按块键汇总写入结果。第 4.3 节用 GLM-5.3 Flash 的两批计算说明这一过程。
+**评审主线**　每个 rank 为一次有效 Forward 创建一个 `_SavePlan`，每个有效层提交一次通知。一个树节点可以跨越多次 Forward。[第 4.2 节的完整时序图](#42-save-回收复用原生首轮归约)用 GLM-5.3 Flash 的两批计算说明节点如何复用逐层 PUT、补写 MAMBA 并解锁。
 
 | 评审问题 | 重点章节 |
 |---|---|
@@ -392,7 +392,8 @@ sequenceDiagram
             D-->>B: tasks, error
             opt 有已发出的任务
                 B-)T: put_wait_queue.put((work, tasks, error is None))
-                T->>D: 【已有】check(task) 查询，再用 wait(tasks) 收取结果
+                T->>D: 【已有】直接调用 wait(tasks)，每个句柄等待一次
+                D-->>T: 收齐本层结果后返回或抛出首个错误
                 T->>L: 【改】_finish_save_layer(work.plan, success)
             end
         end
@@ -403,41 +404,109 @@ sequenceDiagram
 
 #### 阶段三　Worker 返回前，确认索引回传完成、保护源页并结束本批提交
 
-以下说明本批 PUT 比 Forward 慢的情况。`plan.completion` 返回时仍可处于未完成状态。
+**Worker 返回时，源页必须已受保护，PUT 可以还在执行。** 下图假设本批最后一层的 PUT 晚于 Worker 返回。Scheduler、Worker 和 Wrapper 在同一条 CPU 线程上依次执行。
 
-1. 如有打包的 Draft 层，等对应写入已提交后补发，再解除当前 Hook 绑定。
-2. Wrapper 用 `indices_ready.synchronize()` 确认本批异步复制完成（若有）。`sources.pin(transfers)` 返回物理页和槽集合 `refs`，以及块键到来源的映射 `blocks`。
-3. `finish_layer_wise_saving(success)` 结束本批入队，清空 `active_plan`。Forward 正常时，Linker 按块键登记回执。后台持有的 `work.plan` 仍然有效。
-4. Wrapper 把 `(completion, refs)` 加入 `pending_saves`，把控制权交还 Scheduler。已提交的 PUT 继续执行。若之后 MAMBA 替换槽分配最终失败，按第 7.2 节检查旧槽。
-5. Scheduler 在原生轮询中确认可回收的批次，调用 `sources.release(refs)`。实际归还条件见第 7 节。
+```mermaid
+sequenceDiagram
+    participant S as Scheduler
+    participant W as 最外层 Worker
+    participant R as Wrapper
+    participant L as Linker
+    participant P as SourcePages
+    Note over W,R: 模型 Forward 返回
+    opt 已生成 Draft 数据且仍有打包层待提交
+        W->>L: save_layer(layer_id) 补发打包层
+    end
+    W->>R: 退出 layerwise_saving()
+    R->>R: 解除 Hook 绑定
+    opt 发起过索引回传
+        R->>R: indices_ready.synchronize()<br/>只等 Slot ID 可读
+    end
+    R->>P: pin(transfers) 保护物理页和槽
+    P-->>R: refs 和 blocks
+    R->>L: finish_layer_wise_saving(success)
+    L->>L: 清空 active_plan<br/>Forward 成功时登记回执
+    L-->>R: 返回本批 Future，仍在写入
+    R->>P: link_sources(blocks, completion)
+    R->>R: 将 (completion, refs)<br/>加入 pending_saves
+    R-->>W: 收尾完成
+    W-->>S: 返回，继续调度
+    Note over S,P: 以下发生在 Worker 返回之后
+    L->>L: 后台收齐本批结果，完成 Future
+    S->>S: check_hicache_events()<br/>跨 rank 确认可回收批次
+    opt 本批可以出队
+        S->>P: release(refs) 解除本批读保护
+    end
+```
 
-如果本地所有层任务先结束，`finish_layer_wise_saving()` 就能直接设置 `plan.completion`。无本地写入的 rank 按相同顺序保留 `_SavePlan` 和全局块覆盖，跳过阶段二的本地提交，仍按阶段三登记与写入方相同逻辑范围的本地源保护。节点入树与批次回收相互独立，见[第 4 节](#4-节点确认与批次回收)。
+- `refs` 记录本批读过哪些物理页和槽，供 `release()` 逐个减引用。`blocks` 记录每个块键来自哪些物理页和槽，供 `link_sources()` 关联回执。
+- 如果后台先收齐了结果，`finish_layer_wise_saving()` 会直接完成 Future。清空 `active_plan` 只结束本批入队，已入队的任务仍持有 `work.plan`。
+
+详见[图 C1、C2](sglang_ucm_layerwise_put.md#c-worker-返回与源页回收)、[第 4.2 节的批次回收](#42-save-回收复用原生首轮归约)和[第 7.2 节的 MAMBA 旧槽保护](#72-mamba-复用-ping-pong-和-donate_tracking_slot)。
 
 ### 3.2 Wrapper 如何构造传输
 
-进入 `Scheduler.run_batch()` 时，`alloc_for_extend()` 已分配请求页并提交页表更新，模型输入尚未解析，新增的 Radix 节点尚未产生。复用 Wrapper 的 `_components` 和 `_skipped_windows` 确定参与的逻辑池。按第 1.3 节选取新增页，按请求在 Batch 中的原始索引准备传输，入树后仍由原生 `build_external_linker_offload_transfers()` 确认实际范围。
+**请求从 6 个 token 扩展到 14 个，哪些页要写？** 沿用阶段一的页长 4。第 1 页已缓存，Wrapper 在 Forward 前用 [`_ranges()`](../../../ucm/integration/sglang/patch/v100/unified_cache_linker_patch.py#L29) 选出本批首次填满的页。
 
-| 逻辑池 | 本批取哪些数据 | 生成的 PoolTransfer |
+| 请求中的页 | 第 1 页 | 第 2 页 | 第 3 页 | 第 4 页 |
+|---|---|---|---|---|
+| token 位置（从 1 开始） | 1～4 | 5～8 | 9～12 | 13～16 |
+| 本批开始前 | 已满 | 已有 2 个 | 空 | 空 |
+| 本批新增 | 0 个 | 2 个 | 4 个 | 2 个 |
+| 本批提前写入 | 跳过 | **整页，键 K2** | **整页，键 K3** | 未满，跳过 |
+
+第 2 页只新增了两个 token，保存时仍要取第 5～8 个 token 的全部槽号。
+
+**Wrapper 按请求、按池生成 `PoolTransfer`。** 用上面的请求分别看三种池。
+
+| 池 | 从哪里读（`device_indices`） | 写到哪个键（`keys`） |
 |---|---|---|
-| FULL / KV | 本次首次填满的页，剔除受保护前缀、由 GET 加载的前缀页和未满尾页 | 一页一个前缀哈希，索引来自请求页表，使用完整页语义 |
-| SWA | 仍驻留且本次可确定的完整窗口页，记录当时的物理映射 | 页与相应的尾部哈希逐一对应，使用 `TRAILING_PAGES`。以节点实际持有的页为最终依据 |
-| MAMBA | 本次跟踪且符合原生 checkpoint 策略的快照 | 一个 tracking slot 配一个快照边界的末页哈希，遵循原生状态传输语义 |
+| FULL / KV | 第 2、3 页对应物理页 10、23，取槽号 `[40…43, 92…95]` | `[K2, K3]` |
+| SWA | 若窗口只保留第 3 个完整页，取它在 SWA 池中的槽号，例如 `[172…175]` | `[K3]` |
+| MAMBA | 若允许提前写第 8 个 token 处的快照，只取跟踪槽 `S7` | `[K2]`，由快照边界决定 |
 
-**例子。** 页长 256，进入本次 Prefill 时已有 300 个 token，结束时共 800 个。前 256 个已缓存，本次新填满第 2、3 页，保存区间为 `[256, 768)`。第 2 页包含上次留下的 44 个 token，不能从 512 开始。若快照只在 512 处有效，MAMBA 用第 2 页的键，不能直接拿本批最后一页的键。
+[`_hash_pages()`](../../../ucm/integration/sglang/patch/v100/unified_cache_linker_patch.py#L101) 用前 8 个 token 的前缀哈希作为 `K2`，前 12 个的作为 `K3`。有已确认的 `K1` 就从它续算，否则从请求起点算。
 
-**先提交索引回传，再在 CPU 上生成 Block Hash。** 沿用 `RadixKey`、`extra_key`、`cache_salt` 和 EAGLE bigram 规则。参考原生 `_tail_hashes()`，从已确认的节点取得最后一个 Hash，向后调用 `get_storage_hash_str()`。锚点和本批起始页之间有间隔时，先续算中间页，再截取要写的页。若没有可用锚点，从请求起点计算，避免把尾段当成独立请求。
+**如果 SGLang 推迟 MAMBA checkpoint 呢？** 本批先写 KV。假设后来卸载的节点结束在第 8 个 token，需要该快照，UCM 才查 [`(MAMBA, K2)` 的回执](#41-按-block-key-匹配回执)。
+
+| MAMBA 回执 | UCM 如何处理快照（假设节点的 KV 已有回执） |
+|---|---|
+| 有 | 复用它的 Future。即使 PUT 还在执行，也不重复写 |
+| 无 | 把快照加入 `to_submit`，用 `missing` 跟踪本地补写结果 |
 
 ### 3.3 索引回传与线程分工
 
-沿用原生 `PoolTransfer`。逐层 PUT 的逻辑传输中，`device_indices` 表示设备池的槽位编号，保存这些编号的张量可以在 CPU 上。展开为物理传输后，`host_indices` 引用同一份 CPU 视图。原始请求页表、节点卸载和 GET 传输保持不变。
+**槽号只回传一次，两个线程共用。** [`_copy_indices()`](../../../ucm/integration/sglang/patch/v100/unified_cache_linker_patch.py#L122) 把槽号复制到 CPU，KV 数据留在显存。Wrapper 和后台读取槽号前都要确认同一个事件 `indices_ready`。
 
-后台只为本 rank 负责写入的页准备地址。即使本 rank 没有 PUT 任务，调度线程仍需保留相应索引，用于登记本地源页保护。
+```mermaid
+sequenceDiagram
+    participant W as 调度线程
+    participant E as 索引复制事件<br/>indices_ready
+    participant B as UCM 提交线程
+    W-)E: 发起异步回传，在复制流上记录事件
+    W->>W: 计算 K2、K3，创建计划
+    W-)B: Forward 中调用 save_layer() 入队
+    par 首次准备本批 PUT 地址
+        B->>E: query() 非阻塞查询
+        E-->>B: 返回是否就绪
+        B->>B: 未就绪就暂存任务，稍后重试
+        B->>B: 就绪后用槽号算地址<br/>再检查本层 GPU 写入事件
+    and Worker 返回前登记保护
+        W->>E: synchronize() 等槽号可读
+        E-->>W: 已就绪则立即返回
+        W->>W: pin() 保护物理页 10 和 23
+    end
+```
 
-ASU 写入沿用 Direct 的分工。复制池由当前 TP 缓存组的 rank 0 写入，非复制池由各 rank 写各自的分片。启用 DSA 层分片时，只写本地负责的逻辑层。
+| 谁先执行 | 为什么 Worker 还要确认索引？ |
+|---|---|
+| 后台已提交第一层 PUT | 索引已经可读，`synchronize()` 立即返回，无需再次复制 |
+| Worker 先走到返回点 | 后台可能还没取到任务。Wrapper 要先读出页首槽号 40 和 92，除以页长 4，才能保护物理页 10 和 23 |
 
-#### 为什么在 Worker 返回前确认一次
+**为什么不能留给后台做 `pin()`？** 普通 DirectLinker 卸载前已有树节点锁。逐层 PUT 时节点可能尚未创建。若 Worker 直接返回，Scheduler 可能先释放页 10，后台再读时它已被其他请求复用。
 
-下一次调度可能先暂存分块请求，进而入树或释放重复页。若只把登记任务交给后台，调度线程可能先归还源页。`indices_ready.synchronize()` 只确认本批复制事件。CPU 视图已就绪时直接通过，否则仅等待该事件，不同步整个设备，也不等待层事件或 PUT。
+- **索引存在哪？** 逐层传输的 `device_indices` 记录设备槽号，回传后张量在 CPU，展开后的 `host_indices` 共享同一视图。若槽号原本全在 CPU，跳过回传和同步。
+- **谁负责写？** ASU 复制池由当前 TP 缓存组的 rank 0 写，非复制池由各 rank 写自己的分片。DSA 层分片只写本地负责的层。没有本地 PUT 的 rank 也按相同批次顺序登记和解除源保护。
 
 ### 3.4 UcmLayerWiseLinker 如何实现
 
@@ -450,85 +519,189 @@ ASU 写入沿用 Direct 的分工。复制池由当前 TP 缓存组的 rank 0 �
 | `offload()` | 按 `(store_group, page_key)` 查逐层 PUT 回执。无回执时调用父类，否则将批次依赖和补写合并为一个节点结果 | `_NodeAck`、`_PendingOffload`、原有 FIFO |
 | `_save_result` / `_finish_save_layer` | `finish_layer_wise_saving()` 和最后一层完成均可触发结算。锁内确认 `forward_success` 已赋值且计数归零，锁外完成 Future。保留回执中的 Future 引用 | 已有完成判定和等待线程 |
 
-当前分支的 `UcmLayerWiseLinker.offload()` 按物理页号查 `_page_receipts`。若只有部分页有回执，或这些页关联不同的 Future，就返回 `False`。这表示节点任务未被受理，原生 `_offload_node()` 随即解锁。第 4 节给出这两种场景的改造方式。
+旧版 `offload()` 按物理页号查 `_page_receipts`，只覆盖部分页或匹配到多个 Future 时会拒绝该节点。新版按块键查回执，允许一个节点同时依赖多个批次并补写缺项，见[第 4 节](#4-节点确认与批次回收)。
 
 **已知缺项与执行失败分开处理。** 创建 `_SavePlan` 时明确无法提前写的块不进入 `coverage`，留给节点补写。已列入 `_SavePlan` 却漏掉的层属于本地失败，结束提交后由后台收齐已发任务的结果。其他 rank 仍按同一逻辑范围匹配回执，跨 rank 确认失败后统一失效。不能只在漏层的 rank 上临时补写，也不在本批自动重试。
 
 ### 3.5 ASU PUT 的完成与超时
 
-本方案沿用 ASU 传输超时后停止访问源页的约定。`_put_wait_worker()` 将超时计为 PUT 失败。已提交的其他任务仍须收齐结果，调度线程按第 4.2 节清理失败回执并解除读保护。
+**逐层 PUT 只用 Wait。** [等待线程](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L366) 按 `put_wait_queue` 的入队顺序直接调用 `adapter.wait(tasks)`，不轮询 `check()`。队首慢写会推迟后续层的结果回收，提交线程仍可继续提交其他就绪层。普通节点卸载和缺失块补写保留 `check()` 后再 `wait()` 的流程。
 
-当前分支的 `_put_wait_worker()` 直接调用 `self.adapter.wait(tasks)`。拟改为先用 `UcmDirectStoreAdapter.check(task)` 查询就绪状态，再通过 `wait(tasks)` 逐一收取结果。`wait()` 会消费句柄，之后不能再次对同一项调用 `check()`。
+每个已发句柄只等待一次。根据 [KV Client 的缓冲区复用约定](../../../kv_semantics/docs/zh/guide/kv-client-user-guide.md#L252)，`Wait()` 超时返回后该任务不再访问源页。Linker 将超时计为 PUT 失败。Adapter 仍会等完本层其余句柄，等待线程继续处理后续层。调度线程按第 4.2 节确认批次结果、清理失败回执并解除读保护。
 
 ## 4. 节点确认与批次回收
 
 ### 4.1 按 Block Key 匹配回执
 
-**物理页号回答“后台还在读哪一页”，Block Key 回答“节点要存的内容由哪批负责”。** 请求入树时，SGLang 按实际节点重新构造传输，可能拆分前缀、截短窗口或选定状态边界。不能拿整个 Prefill 批次的页号列表当作节点页号。
+**为什么 16 页 DSA 都不重写，却要补写一个 MAMBA 快照？** 假设 GLM-5.3 Flash 用两批 Prefill 处理 4096 个 token，每批 2048 个，每页 256 个。这个 Level 2 请求走普通混部，无 SWA、无状态分支点，也没有前缀命中。
 
-| 用途 | 查什么 | 何时使用 |
+SGLang [推迟了 MAMBA checkpoint](#43-mamba-延迟入树与多-future)。准备两批 `_SavePlan` 时都没有可提前发布的快照，所以两批只写 DSA。[完整时序图见第 4.2 节](#42-save-回收复用原生首轮归约)。
+
+#### 每层的结果如何变成两个 Future
+
+**同一批所有层共用一个 Future。** 等待线程用 [`adapter.wait(tasks)`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L366) 收齐一层的句柄，再调用 [`_finish_save_layer()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L161) 记录该层成败，待完成层数减一。本批已结束入队且计数归零时，Linker 才设置 `plan.completion` 的结果。任一层失败、漏层或 Forward 失败，整批都失败。
+
+| 批次 | 本批处理的 token | Forward 成功返回时登记的回执 | 节点开始卸载时的状态 |
+|---|---|---|---|
+| 第 1 批 | 1～2048 | DSA 的 K1～K8 都指向 F1 | F1 已成功 |
+| 第 2 批 | 2049～4096 | DSA 的 K9～K16 都指向 F2 | F2 还有一层没写完 |
+
+[`finish_layer_wise_saving()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L138) 在 Forward 成功时就为 `plan.coverage` 中的每个块登记回执。**回执指向负责写入的 Future，所以可以先查到 F2，稍后才知道它的成败。**
+
+#### 节点 N 入树时，哪一项需要补写
+
+请求结束时，假设 SGLang 选中 4096 处的有效快照，整段前缀形成一个节点 N。Wrapper 给 N 加锁，把节点实际需要的传输交给 [`Linker.offload()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L185)。**这时才逐项查缺，F2 还没写完也能查。**
+
+每次查的是 `(bundle.name, page_key)`。这里用 DSA、MAMBA 简写两个 Store 组，页键取自 `PoolTransfer.keys`。例如 K16 是前 4096 个 token 的前缀哈希。
+
+| N 要保存什么 | 查 `_block_receipts` 得到什么 | `offload()` 怎么做 |
 |---|---|---|
-| 防止源数据提前复用 | `(分配器实例, 物理页号或槽号)` → 在途引用数 | Worker 返回前登记，批次全局完成后解除 |
-| 匹配逐层 PUT | `(store_group, page_key)` → `(completion, origins)`，`origins` 为物理来源集合 | `finish_layer_wise_saving()` 登记 Future，Wrapper 在同一调度线程补齐来源。节点按键匹配，无需 GPU 同步 |
-| 确认节点 | `_NodeAck.dependencies` 和可选的 `missing` | 后台按 FIFO 输出一个本地结果，`UnifiedRadixCache` 汇总各 rank 后由 Wrapper 提交一次 |
+| DSA 的 K1～K8 | 8 个键都查到 F1 | 只保留一次 F1 |
+| DSA 的 K9～K16 | 8 个键都查到 F2 | 只保留一次 F2，仍在写也不重发 |
+| 4096 处的 MAMBA 状态 | `(MAMBA, K16)` 查不到回执 | 选出这个快照，交给负责写入的 rank 补写 |
 
-#### Block Key 从哪里来
+**同一个 K16，DSA 有回执，MAMBA 没有。** [查缺](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L201)只看 `future is None`。等到后台[汇总节点结果](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L349)，才用 `future.done()` 判断能否取结果，用 `future.result()` 判断成功与否。
 
-在同一个 Linker 的固定模型和布局下，用 `(store_group, page_key)` 作内存查找键。`UcmLayerTransfer.store_group` 取自 `bundle.name`，`page_key` 是 `PoolTransfer.keys` 中的一项，组装后对应 `UcmLayerTransfer.page_keys` 中的同一页。远端 `_block_ids()` 仍使用原有的身份前缀、Store 组和页键，分片仍由 `remote_shard` 指定。无需修改存储格式或重新计算一遍远端 ID。
+#### 这一刻的 `_NodeAck` 里有什么
 
-| 原生传输 | 取键范围 | 匹配规则 |
+这里有两个同名的 `missing`。`offload()` 里的局部列表记录**哪些块缺回执**。`_NodeAck.missing` 是**本 rank 的补写进度**。Linker 按 Direct 的分片规则选出本地任务，再[构造 `_NodeAck` 并入队](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L228)。图中这个 rank 负责补写 MAMBA。
+
+```mermaid
+flowchart LR
+    A["DSA · K1～K8<br/>已完成"] --> F1["F1"]
+    B["DSA · K9～K16<br/>仍在写入"] --> F2["F2"]
+    C["MAMBA · K16<br/>没有回执"] --> J["本 rank 补写快照"]
+    subgraph N["_NodeAck · 节点 N"]
+        D["dependencies = (F1, F2)<br/>复用已有 PUT"]
+        T["to_submit<br/>Store 分组和快照传输参数"]
+        M["missing<br/>_PendingOffload<br/>跟踪本次补写的进度"]
+    end
+    F1 --> D
+    F2 --> D
+    J --> T
+    J --> M
+```
+
+| 字段 | 刚入队 | 补写提交后 |
 |---|---|---|
-| FULL | `node.hash_value` 的全部页键 | 依照布局分别检查所需 Store 组。KV 和 Indexer 共用页键时，仍须覆盖组内所有分片 |
-| SWA | 节点实际持有的最后 `num_pages` 个键 | 仅检查实际窗口。C1/C2 等物理池按各自 `indices_from_pool` 使用来源池的键 |
-| MAMBA | 只取 `node.hash_value[-1]` | 仅匹配这个节点结束位置的状态。早一个边界的快照不能替代它 |
+| `dependencies` | `(F1, F2)` | 继续持有这两个 Future，直到输出节点结果 |
+| `to_submit` | 只放 MAMBA K16 的提交参数 | 提交尝试结束后清为 `None`，避免重复提交 |
+| `missing` | 一个 `_PendingOffload`，含就绪事件，`tasks=[]`、`result=None` | `tasks` 保存已发句柄，收齐后清空，`result` 记录补写成败 |
 
-**回执表示该块已有写入任务，最终结果看 Future。** 创建 `_SavePlan` 时，Linker 先按全局 Store 布局检查所需的池、层和分片是否齐全，再划分本 rank 的任务。只有完整覆盖的块才登记到 `_block_receipts`。即使 `page_key` 一样，不同 `store_group` 也要分开查。各 rank 按相同的键匹配，不能凭本地 Future 的状态决定是否补写。
+**节点 ID 和锁由 SGLang 的 `pending_offloads` 保存。** UCM 按受理顺序为每个节点返回一个布尔值，Wrapper 按相同顺序取出节点和锁。
 
-#### `offload()` 按逐层 PUT 回执覆盖范围处理节点
+#### 换一个节点时如何判断
 
-- **全部有回执**时，`_NodeAck.dependencies` 只保留去重后的 Future，`missing` 为 `None`。匹配使用 CPU 上的块键，不需要通过 `.tolist()` 回读 GPU 页号。
-- **部分有回执**时，`_NodeAck.dependencies` 保留已有写入的 Future，本 rank 有缺项要写时，`to_submit` 只保存缺项，`missing` 跟踪补写结果。补写可以与已提交的 PUT 并行推进，整个节点只返回一项结果。
-- **没有回执**时调用 `super().offload()` 提交整个节点。父类拒绝时原生 Wrapper 立即解锁。受理后进入同一条逐层后端队列，无本地写入任务的 rank 也保持节点结果顺序。
+- **全部有回执**，只保留去重后的依赖，`to_submit` 和 `missing` 都是 `None`。部分缺失但本 rank 无需补写时，这两个字段也为空。
+- **完全没有回执**，调用 `super().offload()` 走整节点卸载。若返回 `False`，Wrapper 当场解锁。
+- **节点范围发生变化**，FULL 取节点全部页键，SWA 只取仍驻留的窗口尾页，MAMBA 只取 `node.hash_value[-1]`。早一个边界的快照不能替代 K16。
 
-**节点按出队顺序进入 `nodes`，事件就绪后提交 PUT，结果按原顺序返回。** 暂未就绪的逐层任务放在 `layers`，可以先于等待补写的节点提交。
-
-`_offload_worker()` 按受理顺序输出节点结果。`_NodeAck.dependencies` 中任一 Future 失败，或 `missing` 对应的补写失败，均判定该节点失败。若部分 Store 提交失败，仍须收回已提交的任务，才能返回失败结果并允许释放源页。`commit_completed_offloads()` 调用 `finish_external_linker_offload()`，仅成功时将节点标记为已存。随后无论成败都调用 `dec_lock_ref()` 解锁。
+各 rank 先按全局 Store 布局检查组内所需的池是否齐全，再按同一份 `coverage` 登记回执。匹配只用 CPU 上的块键，物理页号用于保护源页。远端块 ID 和分片规则保持不变。
 
 ### 4.2 Save 回收复用原生首轮归约
 
-**Save 不增加通信轮次。** `Scheduler._process_hicache_events()` 仍按原时机调用 `UnifiedRadixCache.check_hicache_events()`。仅在逐层 External Linker 分支，把原生首轮的 `[n]` 扩为 `[n, k, s]`。`k`、`s` 是拟新增的局部计数。第二轮仍由 `n > 0` 触发，只传节点结果。
+#### Level 2 从逐层 PUT 到节点解锁的完整时序
 
-| 首轮 MIN 的字段 | 每个 rank 如何计算 | 归约后能确定什么 |
-|---|---|---|
-| `n` · `num_completed_offloads()` | 原生可取的节点结果数 | 本轮可提交前 `n` 个节点 |
-| `k` · `completed_save_count` | `pending_saves` 从队首起连续 `completion.done()` 为真的批次数，含失败批次 | 前 `k` 批的写入在所有 rank 上均已结束 |
-| `s` · `successful_save_count` | 从同一队首连续完成且 `completion.result()` 为真的批次数 | 前 `s` 批在所有 rank 上都成功 |
+沿用节点 N。第 1 批先回收，第 2 批还有一层在写。本 rank 负责补写 MAMBA，所有写入最终成功。
 
-**如何定位首个失败批次？** `s < k` 时，按队首起算的第 `s + 1` 批在所有 rank 都已完成，但至少一个 rank 没有把它计入连续成功的批次，所以它一定失败。后面的批次即使已完成，首轮计数也无法分辨各自的成败，留到下一步轮询。各 rank 保持相同入队顺序，无本地 PUT 的 rank 也保留本批 Future。
+图中左两列在调度线程上执行，右两列是独立的后台线程。中间的 Linker 是它们共用的对象。首轮 MIN 的三个数字依次表示**可取的节点数、连续完成的批次数、连续成功的批次数**。
 
-| 首轮结果 | 本轮出队和解除读保护 | 回执处理 |
-|---|---|---|
-| `k = 0` | 无 | 保持原样 |
-| `s = k > 0` | 前 `k` 批全部成功，一次回收 | 保留未移交的成功键 |
-| `s < k` | 前 `s` 批成功，随后再回收首个失败批次 | 只清理仍指向该失败 Future 的键及反向关联 |
+```mermaid
+%%{init: {"sequence": {"actorMargin": 28, "messageMargin": 18, "width": 135, "mirrorActors": true}}}%%
+sequenceDiagram
+    participant S as Scheduler<br/>与前缀树
+    participant W as SGLang<br/>Wrapper
+    participant L as UCM Linker
+    participant B as 卸载线程<br/>_offload_worker
+    participant T as 逐层 PUT<br/>等待线程
 
-#### 调度线程如何确认节点和回收 `pending_saves` 中的批次
+    Note over S,T: ① 两个 Chunk 只提前写 DSA，每批共用一个 Future
+    W->>L: finish_layer_wise_saving(True)
+    L-->>W: K1～K8 登记 F1，返回 F1
+    loop 第 1 批每个已提交的层
+        T->>T: adapter.wait(tasks)
+        T->>L: _finish_save_layer(plan1, ok)
+        L->>L: 记录本层成败<br/>待完成层数减一
+    end
+    L->>L: 入队已结束，计数归零<br/>F1.set_result(True)
+    S->>S: 2048 处推迟入树<br/>轮询 MIN 得到 [0, 1, 1]
+    S->>L: sources.release(refs1)，保留未移交的回执
+    W->>L: 第 2 批结束入队
+    L-->>W: K9～K16 登记 F2，返回 F2
+    Note over L,T: F2 还差最后一层的结果
 
-1. 调度线程沿 `pending_saves` 队首检查 `completion.done()`，仅对已完成的 Future 读取结果，统计本地连续完成和连续成功的批次数。
-2. 对三个计数执行原生 `_all_reduce_attn_groups(..., MIN)`。若有节点结果，保留原生第二轮节点成败归约和 `commit_completed_offloads()`。
-3. 根据首轮结果弹出前 `s` 个成功批次。若 `s < k`，再弹出首个失败批次，用 `invalidate_failed_receipts(completion)` 清理其仍有效的回执。所有出队批次均解除本批读引用。
-4. 最后执行原生 `check_prefetch_events()`。层 Hook 不参加通信，调度线程不等待尚未完成的 PUT。
+    Note over S,T: ② 请求结束，4096 处生成节点 N，SGLang 先加锁
+    S->>W: offload_nodes() 处理 N
+    W->>S: inc_lock_ref(N)
+    W->>L: offload() 传入 DSA K1～K16<br/>和 MAMBA K16
+    L->>L: 按 Store 组和页键查回执<br/>DSA 去重得到 F1、F2<br/>MAMBA K16 返回 None，需补写
+    L->>L: 构造 _NodeAck<br/>dependencies = (F1, F2)<br/>to_submit 放快照参数<br/>missing 跟踪补写
+    L-)B: _offload_queue.put(ack)
+    L-->>W: True，已受理
+    W->>W: 标记 pending<br/>pending_offloads 记录 N 和锁
 
-已排队的节点继续持有依赖。节点结果的 MIN 会阻止失败节点发布。若仅补写失败，其他成功批次的回执仍然有效。
+    Note over S,T: ③ 两条路径独立推进，补写无需等 F2
+    par MAMBA 节点补写
+        B->>B: 就绪事件 query() 通过<br/>提交 MAMBA K16<br/>句柄存入 missing.tasks，清空 to_submit
+        B->>B: check() 就绪后 wait() 收齐句柄<br/>missing.result = True
+    and 最后一层 DSA
+        T->>T: adapter.wait(tasks) 返回
+        T->>L: _finish_save_layer(plan2, True)
+        L->>L: F2.set_result(True)
+    end
 
-**示例**　这一轮没有节点完成，三个批次的 PUT 均已结束。下表按 `pending_saves` 的队首顺序编号。
+    Note over S,T: ④ 节点 N 位于队首，三项结果齐全后输出一个本地结果
+    B->>B: 补写句柄收齐，两个 Future 都已完成<br/>F1.result()、F2.result()、missing.result 均为 True
+    B->>L: _offload_results.put(True)
+
+    Note over S,T: ⑤ Scheduler 轮询，跨 rank 确认后更新树并解锁
+    S->>S: check_hicache_events()<br/>首轮 MIN 得到 [1, 1, 1]
+    S->>W: take_completed_offloads(1)
+    W->>L: pop_completed_offload()
+    L-->>W: 本地节点结果 True
+    W-->>S: [True]
+    S->>S: 第二轮 MIN 汇总节点成败
+    S->>W: commit_completed_offloads([True])
+    W->>S: finish_external_linker_offload(...)<br/>全局成功，标记 N 已存
+    W->>S: dec_lock_ref(...) 解除 N 的锁
+    S->>L: sources.release(refs2) 解除第 2 批读保护
+    S->>W: check_prefetch_events()
+```
+
+**补写成功就能解锁吗？** 还不能。卸载线程用 [`_poll_node_offload()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1324) 回收补写句柄。等到[队首节点的补写和全部依赖都结束](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L349)，它才能输出本地结果。
+
+| 时刻 | F1 | F2 | `missing` | 对节点 N 的处理 |
+|---|---|---|---|---|
+| 刚受理 | 成功 | 未完成 | 待提交 | 持锁，等待事件就绪 |
+| 假设补写先结束 | 成功 | 未完成 | 成功 | 继续持锁，等 F2 |
+| 三项都结束 | 成功 | 成功 | 成功 | 本 rank 输出 `True`，仍持锁 |
+| 跨 rank 确认成功 | 成功 | 成功 | 成功 | Wrapper 标记 N 已存，随后解锁 |
+
+若 F2 或补写失败，后台仍须收齐已发任务，给 N 返回 `False`。**任一 rank 失败，Wrapper 都会跳过已存标记，仍然调用 `dec_lock_ref()` 解锁。** 仅补写失败时，F1、F2 的成功结果不变。
+
+#### 读懂图中的两次调度轮询
+
+Scheduler 仍在原生轮询点调用 `check_hicache_events()`。UCM [只给启用逐层 PUT 的实例打补丁](../../../ucm/integration/sglang/patch/v100/unified_cache_linker_patch.py#L191)，把首轮 MIN 的输入从 `[n]` 扩成 `[n, k, s]`。各 rank 从相同队首计数，逐项取最小值。**首轮决定可以取多少项。只有 `n > 0` 才做第二轮 MIN，逐个确认节点成败。**
+
+| 轮询时机 | `n` 可取节点数 | `k` 连续完成批次数 | `s` 连续成功批次数 | 这次轮询做什么 |
+|---|---:|---:|---:|---|
+| 第 1 批完成，N 尚未出现 | 0 | 1 | 1 | 跳过第二轮。解除第 1 批读保护，保留 K1～K8 的回执 |
+| N 和第 2 批都完成 | 1 | 1 | 1 | 第二轮确认 N，更新树并解锁。随后解除第 2 批读保护 |
+
+**两个队列分别出队。** `pending_offloads` 按节点释放锁，`pending_saves` 按批次解除源页保护。如果第 2 批先于补写回收，后续确认 N 时可以是 `[1, 0, 0]`。`_NodeAck` 已持有 F2，仍能读到结果。
+
+#### 如果有一个 rank 的逐层 PUT 失败
+
+另取三个连续批次，假设都已完成，本轮没有节点结果。
 
 | 队列顺序 | 第 1 批 | 第 2 批 | 第 3 批 | 本地 `[n, k, s]` |
 |---|---|---|---|---|
 | Rank 0 | 成功 | 成功 | 成功 | `[0, 3, 3]` |
 | Rank 1 | 成功 | 失败 | 成功 | `[0, 3, 1]` |
 
-首轮 MIN 得到 `[0, 3, 1]`。本轮回收第 1、2 批，仅清理第 2 批的失败回执。第 3 批仍受保护。若无新增任务，下轮得到 `[0, 1, 1]`，再回收第 3 批。两轮调度各执行一次原生计数归约，都跳过节点结果归约。
+MIN 得到 `[0, 3, 1]`。第 1 批成功，第 2 批是首个失败批次。各 rank 清理仍指向第 2 批的回执，解除前两批的读保护。第 3 批的成败无法从本轮计数单独推断，留到下轮，届时得到 `[0, 1, 1]`。
+
+一般地，`s = k` 时回收前 `k` 批，`s < k` 时只回收到第 `s + 1` 批。两次轮询都因 `n = 0` 跳过节点结果归约。
 
 ### 4.3 MAMBA 延迟入树与多 Future
 

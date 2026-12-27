@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from queue import Empty, Queue
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from common.sglang_utils import linker_module, load_source
@@ -172,38 +172,83 @@ def test_deferred_repair_submits_once_and_preserves_empty_rank_order(linker):
     linker.adapter.wait.assert_called_once_with(["node"])
 
 
-@pytest.mark.parametrize("worker", ["_offload_worker", "_put_wait_worker"])
-def test_idle_worker_polls_next_ready_item_immediately(monkeypatch, worker):
+def test_idle_offload_worker_polls_next_ready_item_immediately(monkeypatch):
     # Both items arrive within one poll interval. The first leaves no work
     # to retry, so the second must finish without advancing the clock.
     monkeypatch.setattr(mod, "time", NS(perf_counter=lambda: 1.0))
     linker = Mock()
     queue = Queue()
-    if worker == "_offload_worker":
-        linker._offload_queue = queue
-        done = Future()
-        done.set_result(True)
-        queue.put(mod._NodeAck((done,), None))
-        queue.put(mod._NodeAck((done,), None))
-    else:
-        linker.put_wait_queue = queue
-        linker.adapter.check.return_value = True
-        for layer in (0, 1):
-            queue.put((mod._LayerPut(None, layer, None), [layer], True))
+    linker._offload_queue = queue
+    done = Future()
+    done.set_result(True)
+    queue.put(mod._NodeAck((done,), None))
+    queue.put(mod._NodeAck((done,), None))
     queue.put(None)
-    getattr(mod.UcmLayerWiseLinker, worker)(linker)
+    mod.UcmLayerWiseLinker._offload_worker(linker)
     assert queue.unfinished_tasks == 0
 
 
+@pytest.mark.parametrize("timeout", [False, True])
+def test_layer_wait_drains_in_submit_order_without_blocking_submissions(linker, timeout):
+    waiting, submitted, release = (threading.Event() for _ in range(3))
+    layers = range(20)
+    linker._bundles[0].layers = layers
+
+    def submit(prepared, layer):
+        if layer == layers[-1]:
+            submitted.set()
+        return [layer], None
+
+    def wait(tasks):
+        if tasks == [0]:
+            waiting.set()
+            release.wait(5)
+            if timeout:
+                raise TimeoutError("ASU PUT timed out")
+
+    linker.adapter.submit_prepared_offload_layer.side_effect = submit
+    linker.adapter.wait.side_effect = wait
+    linker.start_layer_wise_saving([[kv("a")]])
+    ready = NS(query=lambda: True)
+    linker.save_layer(0, ready)
+    try:
+        assert waiting.wait(2)
+        for layer in layers[1:]:
+            linker.save_layer(layer, ready)
+        result = linker.finish_layer_wise_saving(True)
+        assert submitted.wait(2)
+        assert not result.done()
+        linker.adapter.wait.assert_called_once_with([0])
+    finally:
+        release.set()
+    assert result.result(timeout=2) is (not timeout)
+    linker.adapter.check.assert_not_called()
+    assert linker.adapter.wait.call_args_list == [call([layer]) for layer in layers]
+
+
+def test_layer_wait_drains_partial_submission_before_shutdown():
+    linker = Mock(put_wait_queue=Queue())
+    plan = object()
+    linker.put_wait_queue.put((mod._LayerPut(plan, 0, None), [1, 2], False))
+    linker.put_wait_queue.put(None)
+    mod.UcmLayerWiseLinker._put_wait_worker(linker)
+    linker.adapter.check.assert_not_called()
+    linker.adapter.wait.assert_called_once_with([1, 2])
+    linker._finish_save_layer.assert_called_once_with(plan, False)
+    assert linker.put_wait_queue.unfinished_tasks == 0
+
+
 def test_missing_layer_fails_after_submitted_put_drains(linker):
-    waited = threading.Event()
-    linker.adapter.check.side_effect = lambda task: waited.is_set()
+    release = threading.Event()
+    linker.adapter.wait.side_effect = lambda tasks: release.wait(5)
     linker.start_layer_wise_saving([[kv("a")]])
     linker.save_layer(0, NS(query=lambda: True))
     result = linker.finish_layer_wise_saving(True)
-    assert not result.done()
-    assert linker._block_receipts[("group", "a")] is result
-    waited.set()
+    try:
+        assert not result.done()
+        assert linker._block_receipts[("group", "a")] is result
+    finally:
+        release.set()
     assert not result.result(timeout=2)
     linker.adapter.wait.assert_called_once()
 
@@ -314,7 +359,7 @@ def test_swa_pressure_falls_back_before_copy(linker, monkeypatch):
 
 def test_outer_worker_seals_while_put_is_pending_and_unbinds_on_error(linker):
     completed = threading.Event()
-    linker.adapter.check.side_effect = lambda task: completed.is_set()
+    linker.adapter.wait.side_effect = lambda tasks: completed.wait(5)
     linker.sources = Mock()
     linker.sources.pin.return_value = ("refs", {})
     transfers = [[kv("a")]]
@@ -858,11 +903,12 @@ def test_mamba_failed_replacement_waits_for_local_put_without_retiring(
     _, component, allocate, src = mamba_cache
     allocate.return_value = None
     waiting, release = threading.Event(), threading.Event()
-    linker.adapter.check.side_effect = lambda task: task != 2 or release.is_set()
 
     def wait(tasks):
-        if not success and tasks == [2]:
-            raise RuntimeError("ASU PUT failed")
+        if tasks == [2]:
+            release.wait(5)
+            if not success:
+                raise RuntimeError("ASU PUT failed")
 
     linker.adapter.wait.side_effect = wait
     wrapper.prepare_layerwise_save(w, batch, copy_stream=None)

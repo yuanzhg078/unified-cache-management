@@ -21,7 +21,7 @@
 
 | 优先级 | 采用的设计 | 保持不变 |
 |---|---|---|
-| P0　[ASU 句柄回收](#35-asu-put-的完成与超时) | 等待线程先 Check，再对每个句柄 Wait 一次。ASU 传输超时按普通 PUT 失败结算 | 原有批次 Future、跨 rank 回收和分配器读引用 |
+| P0　[ASU 句柄回收](#35-asu-put-的完成与超时) | 独立等待线程按提交顺序直接 Wait，每个已发句柄只等一次。超时按 PUT 失败结算 | 原有批次 Future、跨 rank 回收和分配器读引用 |
 | P1　[节点补写与逐层提交](#节点补写如何让出提交线程) | 节点先在 `nodes` 占位。GPU 事件未就绪时让出提交线程，让此前暂存、现已就绪的层先提交 | 原提交线程和 FIFO 节点确认顺序。沿用三个保存接口，不新增线程或独立补写队列 |
 
 **计算与回收路径的四项取舍**
@@ -30,7 +30,7 @@
 |---|---|---|
 | [首次 Save 前](#33-按-save_layer-调用时机评估优化) | **先提交索引复制，再计算 Block Hash。** 复用 SGLang 的 `async_d2h()` 和调度器的 `copy_stream` | 同源索引只复制一次。哈希只读 CPU 上的 token 和前缀信息，无需等 GPU 复制完成 |
 | [每层 Save](#31-一次-forward-的时序) | **保留轻量 Hook。** 先筛本地有效层，只传写入依赖并入队 | 空层无批次事件、无任务。有效层在模型线程上没有地址计算、Store 等待或跨 rank 通信 |
-| [Worker 返回前](#31-一次-forward-的时序) | **保留一次索引确认，单独计时。** 源保护登记完即可返回 | 人为延迟 PUT 不应延长索引等待。延迟索引时，分别看后台首次提交和调度线程返回受到的影响 |
+| [Worker 返回前](#c-worker-返回与源页回收) | **保留一次索引确认，单独计时。** 源保护登记完即可返回 | 人为延迟 PUT 不应延长索引等待。延迟索引时，分别看后台首次提交和调度线程返回受到的影响 |
 | [归还物理页](#71-kv-与-swa) | **节点接管后按键清理关联，PUT 全局完成后再解除读保护。** | 两类记录均空时直接调用原生释放，分池统计 GPU 页号读回次数。保留未入树块的回执 |
 
 以上是源码审查后的实现取舍。实际吞吐和尾延迟按[第 8.5 节](#85-性能验收顺序)对照测量。
@@ -521,7 +521,7 @@ Wrapper 在进入 Forward 时通过 `ContextVar` 绑定 `_active_linker`，在 `
 
 ### 3.1 一次 Forward 的时序
 
-图 A、B1、C 跟踪同一批 Prefill。`Scheduler.run_batch()`、`model_worker.forward_batch_generation()`、`wrapper.layerwise_saving()` 和 `cache_linker.save_layer()` 在同一条调度线程上执行。GPU 流、UCM 提交线程和等待线程可以独立推进。图中开口箭头表示异步提交，`par` 表示并行分支，`alt` 表示二选一，`opt` 表示满足条件才执行。
+图 A、B1、[C1 和 C2](#c-worker-返回与源页回收) 跟踪同一批 Prefill。`Scheduler.run_batch()`、`model_worker.forward_batch_generation()`、`wrapper.layerwise_saving()` 和 `cache_linker.save_layer()` 在同一条调度线程上执行。GPU 流、UCM 提交线程和等待线程可以独立推进。图中开口箭头表示异步提交，`par` 表示并行分支，`alt` 表示二选一，`opt` 表示满足条件才执行。
 
 | 信号 | 谁产生 | 谁使用 | 就绪说明 |
 |---|---|---|---|
@@ -627,53 +627,77 @@ sequenceDiagram
 
 沿用当前 [Adapter 配置](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L292)。GPU 事件由 UCM 提交线程查询，ASU 只接收就绪的任务。`plan.indices_ready` 或 `work.ready_event` 未就绪时复用 `layers`，其他已就绪层可以先提交。打包层按第 5.3 节择时补发。
 
-#### C　Worker 返回前只确认索引，PUT 完成后再回收
+#### C Worker 返回与源页回收
 
-下图展示本批 PUT 比 Forward 慢的情况。左侧两列属于同一条 CPU 线程。`plan.completion` 返回时仍可处于未完成状态。
+**图 C1　Worker 返回前，谁来保护源页？**
+
+Scheduler、最外层 Worker 和 Wrapper 在同一 CPU 线程上顺序执行。图中从模型 Forward 返回开始，此时后台可能已经收齐了所有结果，也可能还在等第一层的 GPU 事件。
 
 ```mermaid
 sequenceDiagram
-    participant Q as Scheduler
-    participant W as model_worker<br/>UnifiedCacheLinkerWrapper
-    participant C as scheduler.copy_stream
-    participant P as sources（分配器适配层）
-    participant U as UcmLayerWiseLinker
-    Note over W,U: 模型 Forward 已返回，最外层 Worker 尚未交还控制权
-    opt Forward 正常返回且本批有打包层
-        W->>W: 【新】save_layer(layer_id) 补发剩余打包层
+    participant W as 最外层 Worker
+    participant R as Wrapper
+    participant C as GPU 复制流
+    participant P as SourcePages
+    participant L as UcmLayerWiseLinker
+    opt 已生成 Draft 数据且仍有打包层待提交
+        W->>L: save_layer(layer_id) 补发剩余打包层
     end
-    W->>W: _active_linker.reset(token) 解除 Hook 绑定
-    opt 本批有 GPU 索引回传
-        W->>C: indices_ready.synchronize() 只等本批索引
-        C-->>W: 已完成时立即返回
+    W->>R: 退出 layerwise_saving()，执行 finally
+    R->>R: _active_linker.reset(token)<br/>解除 Hook 绑定
+    opt 本批有索引回传事件
+        R->>C: indices_ready.synchronize()
+        C-->>R: Slot ID 已可读
     end
-    W->>P: 【新】sources.pin(transfers) 登记物理页和槽
-    P-->>W: refs 和 blocks
-    W->>U: 【新】finish_layer_wise_saving(success)
-    U->>U: 取出并清空 active_plan
-    U->>U: Forward 成功时按全局覆盖登记在途 _block_receipts
-    U->>U: 锁内扣除未发层，漏层判失败
-    U->>U: 【改】_save_result() 检查是否可结算
-    opt 所有层已结束
-        U->>U: 锁外调用 plan.completion.set_result(result)
+    R->>P: pin(transfers) 登记源页和槽
+    P-->>R: refs 和 blocks
+    R->>L: finish_layer_wise_saving(success)
+    L->>L: 清空 active_plan<br/>Forward 成功时按块键登记回执
+    L->>L: 锁内扣除未发层，漏层判失败
+    opt 本地层已结算
+        L->>L: 锁外完成 plan.completion
     end
-    U-->>W: 返回 plan.completion，不等待 PUT
-    W->>P: 【新】link_sources(blocks, completion) 关联有效回执
-    W->>W: pending_saves.append((completion, refs))
-    W-->>Q: 正常返回或继续抛出异常，均不等 PUT
-    par 后续计算
-        Q->>Q: 正常路径按原生时序 checkpoint 或发射下一步
-    and 若封闭时仍有在途任务
-        U->>U: 【改】_finish_save_layer(work.plan, success) 收齐后完成 Future
+    L-->>R: 返回 plan.completion
+    R->>P: link_sources(blocks, completion)
+    R->>R: pending_saves.append((completion, refs))
+    R-->>W: 收尾完成，不等 PUT
+    Note over W,R: Worker 交还控制权，异常路径继续抛出
+```
+
+- [Worker 补发打包层](../../../ucm/integration/sglang/patch/v100/unified_cache_linker_patch.py#L293) 要求 `result.next_draft_input` 存在，只处理 `packed_layers` 与 `remaining_layers` 的交集。普通模型直接进入 Wrapper 的 [`finally`](../../../ucm/integration/sglang/patch/v100/unified_cache_linker_patch.py#L181)。
+- [`pin()`](../../../ucm/integration/sglang/patch/v100/layerwise_source_patch.py#L97) 返回的 `refs` 是本批需要保护的物理页和槽，`blocks` 是从块键到物理来源的映射。`link_sources()` 只关联仍指向本批 Future 的回执。无本地 PUT 的 rank 也按全局覆盖登记本地源保护，保留相同的批次顺序。
+- [`finish_layer_wise_saving()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L138) 结束本批入队，后台通过 `work.plan` 继续处理已入队的任务。Forward 抛错时传入 `False`，跳过成功路径的回执登记，已发任务仍需收齐结果。
+
+**图 C2　Worker 已返回，页什么时候能复用？**
+
+下图选取一条慢写路径。Scheduler 已收到释放页 10 的请求，此时最后一层 PUT 仍在读取它。图中省略独立的节点确认流程，见[第 4.2 节](#42-save-回收复用原生首轮归约)。
+
+```mermaid
+sequenceDiagram
+    participant S as Scheduler
+    participant P as SourcePages
+    participant L as Linker
+    participant T as PUT 等待线程
+    Note over S,T: Worker 已返回，页 10 仍受本批保护
+    S->>P: 分配器请求释放页 10
+    P->>P: 记入延迟释放集合，暂不归还
+    S->>S: check_hicache_events()<br/>本批 Future 尚未完成，本轮保留
+    T->>T: adapter.wait(tasks) 收齐最后一层结果
+    T->>L: _finish_save_layer(work.plan, success)
+    L->>L: 完成本地 Future
+    S->>S: 后续轮询做跨 rank MIN<br/>确认本批可以出队
+    opt 本批确认失败
+        S->>L: invalidate_failed_receipts(completion)
     end
-    Q->>Q: 【改】check_hicache_events() 首轮 MIN 确认回收范围
-    opt 本批可出队，见第 4.2 节
-        Q->>P: 【新】sources.release(refs) 解除读引用
-        Note over Q,P: 仅归还收到 free 且已无读者的物理资源
+    S->>P: release(refs) 解除本批读保护
+    alt 页 10 已无其他读者
+        P->>P: 归还页 10，分配器可以复用
+    else 仍有其他批次在读
+        P->>P: 保留到最后一个读者释放
     end
 ```
 
-如果所有任务先结束，封闭计划时就可以完成 `plan.completion`。无本地写入的 rank 保留同序计划和全局块覆盖，跳过图 B1 的本地提交，仍按图 C 登记与写入方相同逻辑范围的本地源保护。节点入树与批次回收相互独立，见[第 4 节](#4-从节点入树到释放资源)。
+若回收批次时还没有收到释放请求，[`release(refs)`](../../../ucm/integration/sglang/patch/v100/layerwise_source_patch.py#L133) 只减引用，页仍归原持有者使用。**分配器收到释放请求且读引用归零，两个条件缺一不可。** MAMBA 替换槽分配失败时对旧槽的额外检查见[第 7.2 节](#72-mamba-复用-ping-pong-和-donate_tracking_slot)。
 
 ### 3.2 Wrapper 如何构造传输
 
@@ -745,7 +769,7 @@ sequenceDiagram
 | Save 调用中 | 任务直接引用本批计划，提前确定本地应写层数 | 对照[旧入队逻辑](../../../ucm/integration/sglang/ucm_direct_linker.py#L1539)，每个有效层少一次 Saver 转发、一次计划表查询和一次 `_save_lock` 获取。队列内部锁、事件记录和实际 PUT 仍在 |
 | Save 后 | 提交和完成线程直接使用 `work.plan` | 去掉[每次尝试提交](../../../ucm/integration/sglang/ucm_direct_linker.py#L1584)及[结算](../../../ucm/integration/sglang/ucm_direct_linker.py#L1573)时的计划表查询。对象会被队列持有到任务结束，需要验证最后一批的引用释放 |
 | 首个有效层入队后 | 复用 [`_try_submit_layer()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1580) 的 `plan.prepared` | 对本批共享信息只准备一次。[`_page_transfers()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L685) 在同一次调用内按张量对象复用 CPU 索引，各池仍各自换算位置 |
-| 各层入队后 | 保留 [按分片生成地址](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L1213) 和 [等待线程](../../../ucm/integration/sglang/ucm_direct_linker.py#L1704) | 按需生成当前层的地址，避免一次性构造全模型的地址数组。ASU 按第 3.5 节回收任务 |
+| 各层入队后 | 保留 [按分片生成地址](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L1213) 和 [等待线程](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L366) | 按需生成当前层的地址，避免一次性构造全模型的地址数组。ASU 按第 3.5 节回收任务 |
 | 入树后 | 用已有 `keys` 和 Store 布局查回执 | 删除 [按物理页号匹配的 `.tolist()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1732)。全命中不准备地址，部分命中只为缺项准备地址 |
 | 批次回收时 | 在原生首轮 MIN 中多传两个 INT32，第二轮只传节点结果 | Save 不增加通信轮次。测队首扫描耗时、失败后延迟回收的批次数和保护页峰值 |
 
@@ -864,17 +888,17 @@ def _finish_save_layer(self, plan, success):
 
 `finish` 只调用一次，每个已提交层恰好结算一次。锁内只有封闭和最后一次完成中较晚的一方能看到两项条件同时满足，去掉旧的 `settled` 和全模型层集合比较。部分提交的句柄按第 3.5 节收齐后再结算。Forward 成功但漏层时仍按全局覆盖登记同序依赖，该 rank 的 Future 返回失败，避免各 rank 自行选择不同补写路径。
 
-`sources.link_sources` 沿用 `sources.pin` 解析出的物理来源，按 Store 布局和页键找到本批已登记的条目。只在条目中的 Future 与 `completion` 一致时，才填入 `origins` 和 `_receipts_by_source`。全组按相同的逻辑覆盖登记，不能按本地是否负责写入决定键是否存在。完成后只留 Future 和来源标识，不保留计划、GPU 张量或地址表。[提交循环](../../../ucm/integration/sglang/ucm_direct_linker.py#L1644) 在再次阻塞取任务前释放局部 `task`，避免空闲时最后一个 `_LayerPut` 一直持有地址表与索引。等待线程沿用 [`del item, work, tasks`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1718)。
+`sources.link_sources` 沿用 `sources.pin` 解析出的物理来源，按 Store 布局和页键找到本批已登记的条目。只在条目中的 Future 与 `completion` 一致时，才填入 `origins` 和 `_receipts_by_source`。全组按相同的逻辑覆盖登记，不能按本地是否负责写入决定键是否存在。完成后只留 Future 和来源标识，不保留计划、GPU 张量或地址表。[提交线程](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L320) 和[等待线程](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L377) 在再次阻塞取任务前释放局部引用，避免空闲时最后一个 `_LayerPut` 一直持有地址表与索引。
 
-现有 [`_offload_worker`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1630) 混合处理层任务与节点任务。`plan.prepared is None` 时先查询索引事件，未就绪就沿用 `layers` 稍后重试，首次成功准备后全批复用。随后通过 [`work.ready_event.query()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1604) 确认本层已写完再提交。[`_put_wait_worker`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1704) 按下节处理 ASU 句柄，部分提交时也保留已经发出的任务。
+[`_offload_worker`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L285) 混合处理层任务与节点任务。`plan.prepared is None` 时先查询索引事件，未就绪就沿用 `layers` 稍后重试，首次成功准备后全批复用。随后通过 [`work.ready_event.query()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L244) 确认本层已写完再提交。[`_put_wait_worker`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L366) 按下节处理 ASU 句柄，部分提交时也保留已经发出的任务。
 
 **已知缺项与执行失败分开处理。** 建计划时明确无法提前写的块不进入 `coverage`，留给节点补写。已列入计划却漏掉的层属于本地失败，封闭后等现有任务排空即可结算。其他 rank 仍按同一逻辑范围匹配回执，跨 rank 确认失败后统一失效。不能只在漏层的 rank 上临时补写，也不在本批自动重试。
 
 ### 3.5 ASU PUT 的完成与超时
 
-**ASU 传输超时即终止源页访问。** Linker 将超时按普通 PUT 失败结算，失效相应回执，按原流程回收源引用。无需额外检查源页或增加超时处理队列。
+**逐层 PUT 只用 Wait。** 提交线程将本层已发句柄放入 `put_wait_queue`，随后继续提交其他就绪层。独立等待线程按入队顺序取出每层的任务，直接调用 [`adapter.wait(tasks)`](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L1398)。等待期间不持有 `_save_lock`。队首慢写会推迟后续层的结果回收，已提交的传输仍可并行执行。
 
-客户端有独立的[等待时限](../../../ucm/store/asu/cc/asu_store.cc#L555)。如果任务仍在排队时就调用 Wait，客户端可能在任务完成前[移除句柄](../../../kv_semantics/src/client/task/task_manager.cc#L110)，见[现有单测](../../../kv_semantics/tests/client/kv_client_impl_test.cc#L2306)。因此复用 `put_wait_queue` 和 [`_put_wait_worker`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1704)，在后台先 Check，任务结束后再 Wait 取结果。模型和提交线程都可以继续运行。
+**超时按 PUT 失败处理。** 本方案依赖 [KV Client 的缓冲区复用约定](../../../kv_semantics/docs/zh/guide/kv-client-user-guide.md#L252)，即使任务仍在排队时达到[客户端等待时限](../../../ucm/store/asu/cc/asu_store.cc#L558)，`Wait()` 超时返回后该任务也不得再访问源页。客户端会[移除句柄](../../../kv_semantics/src/client/task/task_manager.cc#L110)，等待线程不重试。其他已发任务仍须收齐结果，调度线程按第 4.2 节确认失败、清理回执并解除读保护。
 
 #### 图 B2　从拿到 ASU 句柄到解除源保护
 
@@ -891,14 +915,8 @@ sequenceDiagram
     par 其他任务
         B->>B: 继续处理 _offload_queue
     and 当前层回收
-        loop 本层每个已发句柄
-            T->>S: 【已有】adapter.check(task) 查询进度
-            S-->>T: 返回任务是否完成
-            opt 仍在排队或执行
-                T->>T: 短暂让出 CPU，稍后重查同一句柄
-            end
-        end
-        T->>S: 【已有】adapter.wait(tasks) 各句柄只取一次结果
+        T->>S: 【已有】直接调用 adapter.wait(tasks)
+        S->>S: 依次等待本层每个已发句柄，记录首个错误
         S-->>T: 正常返回或抛出首个错误
         T->>L: 【改】_finish_save_layer(work.plan, success)
         L->>L: 更新 plan.failed，递减 plan.pending_layer_count
@@ -916,9 +934,8 @@ sequenceDiagram
     end
 ```
 
-- **一个句柄只有一个消费者。** 逐层任务由等待线程负责。节点及补写由提交线程沿用 [`_poll_node_offload`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1323) 的正常 Check → Wait 顺序。两边不重复消费同一个句柄。
-- **没有就绪就让出 CPU。** ASU 逐层任务在等待线程按原队列顺序处理。先立即 Check，遇到未完成项才按已有 [`_LAYERWISE_POLL_INTERVAL_S`](../../../ucm/integration/sglang/ucm_direct_linker.py#L56) 短暂休眠，从该项继续。已完成的项直接往下走。等待期间不持有 `_save_lock`，不逐层固定休眠。
-- **部分提交也要收完。** [`submit_prepared_offload_layer`](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L1237) 已返回 `(tasks, error)`。只要有句柄就先收完，[`adapter.wait`](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L1390) 会遍历全部句柄后再抛出首个错误。提交或执行任一失败，该层只结算一次失败。没有发出任何任务的提交失败可直接结算。
+- **一个句柄只有一个消费者。** 逐层任务由等待线程直接 Wait，每个句柄只等一次。普通节点卸载及缺失块补写由提交线程沿用 [`_poll_node_offload`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1324) 的 Check → Wait 顺序。
+- **部分提交也要收完。** [`submit_prepared_offload_layer`](../../../ucm/integration/sglang/ucm_direct_store_adapter.py#L1203) 返回 `(tasks, error)`。只要有句柄，Adapter 就会遍历全部句柄后再抛出首个错误。提交或执行任一失败，该层只结算一次失败。没有发出任何任务的提交失败可直接结算。
 
 ## 4. 从节点入树到释放资源
 
@@ -1683,7 +1700,7 @@ def _wrap_mamba_allocation(self, pending_saves):
 - **GET 失败。** 保留原生 `finish_external_linker_loads`、`skip_radix_cache_insert` 和分块中止流程。已发 PUT 的源引用按第 4.2 节回收。远端写入的可见性风险见第 1.3 节。
 - **资源压力。** `has_headroom()` 只检查 KV / SWA。余量不足时，整个批次沿用节点卸载。MAMBA 分配失败发生在原生 checkpoint 阶段，已提交的 DSA 和 KDA PUT 继续执行。旧槽是否需要等待见第 7.2 节。
 - **PUT 失败。** Forward 抛错时在 `finally` 中封闭计划。未发出任务的失败可直接结算，已发出的任务按第 3.5 节收齐结果。失败的节点不标记已存。沿用 ASU 仅允许完整块命中的约定。
-- **重置与退出。** [原生 Wrapper](https://github.com/sgl-project/sglang/blob/v1.0.0/python/sglang/srt/mem_cache/unified_cache/unified_cache_linker.py#L887) 先调用后端，再进入 `_clear_state()`。外层 Worker 已在 `finally` 封闭提交，无需遍历 `save_plans` 或二次封闭。复用 [`_offload_queue.join()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1420) 和 [`put_wait_queue.join()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L410)。层任务在句柄移交后才结束提交队列计数，等待线程结算后再结束等待队列计数。节点占位直到输出结果，延迟提交期间不提前 `task_done()`。两条队列排空后，`_clear_state()` 再释放残留引用并清理回执。
+- **重置与退出。** [原生 Wrapper](https://github.com/sgl-project/sglang/blob/v1.0.0/python/sglang/srt/mem_cache/unified_cache/unified_cache_linker.py#L887) 先调用后端，再进入 `_clear_state()`。外层 Worker 已在 `finally` 封闭提交，无需遍历 `save_plans` 或二次封闭。复用 [`_offload_queue.join()`](../../../ucm/integration/sglang/ucm_direct_linker.py#L1421) 和 [`put_wait_queue.join()`](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L383)。层任务在句柄移交后才结束提交队列计数，等待线程结算后再结束等待队列计数。节点占位直到输出结果，延迟提交期间不提前 `task_done()`。两条队列排空后，`_clear_state()` 再释放残留引用并清理回执。
 - 普通请求结束时不额外 Hook `release_request()`。源的实际归还、失败回执失效和退出清理覆盖回执生命周期。批次事件由任务持有，固定事件随图销毁。
 
 ## 8. 具体 Patch 点与实现顺序
@@ -1792,7 +1809,7 @@ v1.0.0 的 [`UcmLayerWiseLinker`](../../../ucm/integration/sglang/ucm_layerwise_
 | `layerwise_put_patch.py` 与 `UcmLayerWiseLinker` | 用 `_active_linker` 将当前 CPU 调用路由到 Linker。仅在计划生效时绑定，捕获时不绑定。子类使用 `active_plan` 和按静态打包映射确定的 `packed_layers` |
 | `_SavePlan`、`_LayerPut` 与三个保存方法 | 用 `remaining_layers` 替代 `queued_layers`，每批一次初始化 `pending_layer_count`。将任务字段 `save_index` 替换为 `plan`，包括提交失败、等待完成及错误日志。日志按层号和已有请求或块信息定位，不为日志新建批次表 |
 | `offload()` 和 `_NodeAck` | 删除匹配时的 GPU `.tolist()`。将单个 `receipt` 改为去重的 `dependencies` 和可选的 `missing`。入队后按键移除单来源关联，ACK 持有依赖。全未命中沿用父类 |
-| `_try_submit_layer`、`_put_wait_worker` | 共享索引就绪事件，首次准备前以 `plan.indices_ready.query()` 确认 CPU 视图可读，无事件直接准备。ASU 已交接的逐层任务先 Check 后 Wait，任务结束后才调用一次 `_finish_save_layer` |
+| `_try_submit_layer`、`_put_wait_worker` | 共享索引就绪事件，首次准备前以 `plan.indices_ready.query()` 确认 CPU 视图可读，无事件直接准备。等待线程按入队顺序调用 `adapter.wait(tasks)`，收齐本层结果后调用一次 `_finish_save_layer` |
 | `_offload_worker`、`_NodeAck` | 节点先在 `nodes` 占位，`_NodeAck.to_submit` 保留就绪前的输入。新到的层任务立即尝试提交，节点结果按队首顺序返回 |
 | `_submit_node_offload`、`_poll_node_offload` | 逐层子类重写前者，节点事件就绪后提交，保留 `pending.tasks` 中所有已发句柄。后者直接复用父类轮询，部分提交失败时收齐结果再确认 |
 | Adapter 的节点提交分支 | 复用 `_prepare_transfers` 和 `_submit_dump`，逐层后端将已提交任务直接积累到调用方提供的 `pending.tasks`。与原 Direct 调用隔离，保留原 [整节点提交失败清理用例](../../../test/test_sglang_direct_preparation.py#L830) |
@@ -1810,7 +1827,7 @@ v1.0.0 的 [`UcmLayerWiseLinker`](../../../ucm/integration/sglang/ucm_layerwise_
 | 配置隔离 | 对比运行时配置和初始化前的配置，检查其他动态 Linker | 仅目标 UCM 后端按需改变 `linker`，其他字段原样保留。非 UCM 后端不读取 ASU YAML，不安装逐层 Hook |
 | 1b. 首次逐层 PUT | GLM-5.2 Eager 仅切换 YAML 开关做对照 | 关闭时仍按节点写。开启时首个可写层的实际传输早于整次 Prefill 结束，节点入树不重复 PUT |
 | 2. 多池和跨批次 | DeepSeek 分块 Prefill、窗口滑动、混合前缀命中、按池布局选择写入 rank | Store 键、各层分片和回读内容与节点基线一致。慢写时下一步可以发射，旧物理页不会提前重用 |
-| 跨批计划引用 | 封闭 A 后立即发射 B，让 B 的 PUT 先完成，覆盖先封闭、先完成、漏层、空计划与 Forward 异常 | A 只更新 `work.plan` 指向的 A，B 的计数不变。外层返回后 Hook 已解绑，`active_plan` 已清空，每个 Future 只完成一次。队列空闲且局部引用释放后最后一批计划可回收 |
+| 跨批计划引用 | 封闭 A 后立即发射 B，延迟 A 的 GPU 就绪事件，让 B 先提交并完成 PUT。覆盖先封闭、先完成、漏层、空计划与 Forward 异常 | A 只更新 `work.plan` 指向的 A，B 的计数不变。外层返回后 Hook 已解绑，`active_plan` 已清空，每个 Future 只完成一次。队列空闲且局部引用释放后最后一批计划可回收 |
 | 3. KDA 快照 | GLM-5.3 Flash，分别覆盖有快照、无快照、分支快照、槽位紧张 | 只保存真实快照。记录 slot ID 和边界，确认 donation 交接，无额外状态拷贝，无覆盖或泄漏 |
 | Lazy + Overlap | Level 2 普通混部、分支点、PD 完整提示词、混合 SWA 树，以及 Level 3 最后一个 Chunk。下一步分别接 Decode 和 Verify | 服从 `checkpoint_takes_state_slot()`。符合策略的跟踪快照允许提前 PUT。下一步无空槽时不覆盖 S7 |
 | 原生分配与重试 | 首次分配成功、淘汰后重试成功、两次均失败、无请求的加载分配 | 前两种直接 donation。无请求时沿用原结果。最终失败仍返回 `None`，只在旧槽存在未完成的读者时等待 |
@@ -1831,8 +1848,8 @@ v1.0.0 的 [`UcmLayerWiseLinker`](../../../ucm/integration/sglang/ucm_layerwise_
 | 11. 计划内漏层 | 对比未纳入计划的 MAMBA 与已纳入却未通知的层 | 前者只补缺项，后者在已发任务结束后判失败，所有 rank 不发布该失败节点 |
 | 12. ASU 写入分工 | 分别覆盖 CP8、CP1，检查复制池、非复制池和无本地任务的 rank | 写入方和分片范围与 Direct 一致。无本地任务的 rank 跳过逐层事件和空提交，仍按同序登记和解除源保护 |
 | 13. 归还物理页 | 单张量、合批、跨池同页号、仅有回执、整组命中和部分命中 | 未关联池不额外读回。其他组合每次入口至多一次页号读回，无旧回执残留、误删或重复归还 |
-| 14. ASU 慢写 | 复用[等待线程用例](../../../test/test_sglang_layerwise_put.py#L155)，让第一层 Check 在一个客户端等待周期内一直返回假，第二层已就绪 | 第一层不调用 Wait，源保护仍在，第二层可提交。完成后每个句柄 Wait 一次，每层只结算一次 |
-| 15. 部分提交与失败 | 复用[部分提交用例](../../../test/test_sglang_layerwise_put.py#L296)，让一个分片失败，另一个已发分片稍后完成 | 收齐已发结果后该层只结算一次失败。跨 rank 确认后失效回执，解除该批读引用 |
+| 14. ASU 慢写 | [20 层等待线程用例](../../../test/test_sglang_v100_layerwise.py#L192) 阻塞首层 Wait，分别模拟成功和超时 | 其余 19 层仍能提交，批次不提前完成。按提交顺序对每个句柄 Wait 一次，逐层 Check 调用数为零。首层超时也要收齐后续结果，整批判失败 |
+| 15. 部分提交与失败 | [部分提交用例](../../../test/test_sglang_v100_layerwise.py#L229) 将已发句柄和提交失败标记一起入队，随后发送退出信号 | 等完已发句柄后该层只结算一次失败，线程退出时队列计数归零。跨 rank 确认后失效回执，解除该批读引用 |
 | 16. 节点 A、批次 B、节点 C | 复用[节点 FIFO 用例](../../../test/test_sglang_layerwise_put.py#L255)。先暂存 B 的层任务，分别延迟 A 的索引或 Forward 事件，让 B 层先就绪、C 节点先完成 | B 可早于 A 提交，A、C 各确认一次且顺序不变。覆盖无本地补写、部分提交失败和正常 reset，队列计数归零 |
 
 ### 8.4 KDA 的专项验收
@@ -1860,7 +1877,7 @@ v1.0.0 的 [`UcmLayerWiseLinker`](../../../ucm/integration/sglang/ucm_layerwise_
 | A2　Scheduler 提前准备 | **验证准备时机。** 固定异步回传方式，分别在 Worker 入口和 `run_batch()` 入口准备。开启 overlap 后对齐上一批 GPU 结束、本批索引合并与 D2H、CPU 哈希、首层发射和 Worker 退出等待时间。 | 比较两批之间的 GPU 空闲时间、TTFT 和吞吐，单独记录 `copy_stream` 被上一批结果回传占用的情况。 |
 | B1　逐层提交 | 同时记录 Hook 命中数、批次 Event 数、入队数、共享地址准备次数和实际读源时刻 | 无本地任务时无空通知。正常批次共享地址只准备一次。对比首层实际读源区间与后续计算区间，排除只有 CPU 入队提前的情况 |
 | B1　调度线程开销 | 统计 Hook 到入队的 CPU 耗时、`_save_lock` 获取次数和空闲后仍持有的索引及地址表 | 逐层入队时获取 `_save_lock` 的次数应为 0。封闭、后台完成和队列内部仍有锁。结合整批耗时和吞吐评估收益 |
-| B2　ASU 句柄回收 | 对照原直接 Wait 路径。分别统计 Check 调用数、等待线程 CPU 占用、PUT 实际结束至 Future 完成的间隔和峰值保护页数 | 正常快路径无固定休眠。等待线程轮询可能增加回收延迟，需与源占用一起观察。 |
+| B2　ASU 句柄回收 | 将直接 Wait 与此前的轮询实现对比。统计等待线程 CPU 占用、PUT 实际结束至 Future 完成的间隔和峰值保护页数 | 逐层 PUT 不调用 Check。用队首慢写场景测量后续批次的回收延迟，确认其他就绪层仍可提交 |
 | C　Worker 返回 | 分别延迟索引复制、延迟 PUT。独立记录 `indices_ready.synchronize()`、`sources.pin` 和下一步发射间隔的 P50 / P95 / P99 | 索引延迟可能拖慢返回。仅 PUT 变慢时，在有可调度工作且资源充足的条件下，下一步应能早于上一批最后一次 PUT 完成发射 |
 | Save 批次回收 | 按第 4.4 节对照原生卸载，分别统计两轮归约的次数和输入长度，单测队首扫描耗时 | 首轮固定 3 个 INT32，第二轮仅由 `n > 0` 触发。模拟连续失败，观察源引用延迟解除的步数与峰值占用 |
 | D　物理页归还 | 对照只在 free 时清理与 ACK 入队后按键清理。分池统计直接放行率、GPU 页号读回次数、释放耗时、关联表峰值及重复 PUT 字节 | 无读者且无关联时不新增 D2H。晚入树仍命中，节点重试可正确补写。比较 CPU 表维护成本与减少的同步时间 |

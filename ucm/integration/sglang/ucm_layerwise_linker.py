@@ -364,46 +364,19 @@ class UcmLayerWiseLinker(UcmDirectLinker):
                 next_poll = 0.0
 
     def _put_wait_worker(self):
-        pending = deque()
+        # Only this thread waits for layer PUTs. The submitter can keep issuing I/O.
         queue = self.put_wait_queue
-        next_poll = 0.0
-        while True:
+        while (item := queue.get()) is not None:
+            work, tasks, ok = item
             try:
-                item = queue.get(
-                    timeout=max(0.0, next_poll - time.perf_counter())
-                    if pending
-                    else None
-                )
-            except Empty:
-                pass
-            else:
-                if item is None:
-                    queue.task_done()
-                    return
-                pending.append(item)
-                del item
-            if time.perf_counter() < next_poll:
-                continue
-            next_poll = time.perf_counter() + _LAYERWISE_POLL_INTERVAL_S
-            for _ in range(len(pending)):
-                work, tasks, ok = pending.popleft()
-                try:
-                    if not all(self.adapter.check(t) for t in tasks):
-                        pending.append((work, tasks, ok))
-                        continue
-                except Exception:
-                    ok = False
-                    logger.exception("Layer PUT check failed")
-                try:
-                    self.adapter.wait(tasks)
-                except Exception:
-                    ok = False
-                    logger.exception("Layer PUT wait failed")
-                self._finish_save_layer(work.plan, ok)
-                queue.task_done()
-                del work, tasks
-            if not pending:
-                next_poll = 0.0
+                self.adapter.wait(tasks)
+            except Exception:
+                ok = False
+                logger.exception("Layer PUT wait failed for layer %s", work.layer_id)
+            self._finish_save_layer(work.plan, ok)
+            del item, work, tasks
+            queue.task_done()
+        queue.task_done()
 
     def reset(self):
         super().reset()
