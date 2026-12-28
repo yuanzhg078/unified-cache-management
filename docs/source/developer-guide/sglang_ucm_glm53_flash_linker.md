@@ -2,7 +2,7 @@
 
 **开启 MTP 后，每个 rank 的 45 个主模型层分给 3 个 Bundle。** 普通 DSA 的 10 层进入 NS 100，第 43 层和 NextN Draft 一起进入 NS 101，其余 34 个 KDA 层进入 NS 102。每个 Bundle 创建一个 Store，分片号在各自的 Store 内从 0 开始。
 
-2026-12-18 的启动日志确认了三个 Bundle 的名称、片段数和原始字节数。重放 2445 个 Token 时，外部缓存恢复了 2304 个，Prefill 实际计算 141 个。下文的 NS 编号来自 [ASU 配置](../../../examples/ucm_asu_glm53_flash.yaml)，远端偏移按 C++ 实现计算。所附日志尚未覆盖原生 NS 绑定和逐笔 I/O。
+启动前，在公共 YAML 中只启用 GLM-5.3 Flash 的整段 `kv_ns_ids`，注释掉另外两段。2026-12-18 的启动日志确认了三个 Bundle 的名称、片段数和原始字节数。重放 2445 个 Token 时，外部缓存恢复了 2304 个，Prefill 实际计算 141 个。下文的 NS 编号来自 [ASU 配置](../../../examples/ucm_asu_sglang.yaml)，远端偏移按 C++ 实现计算。所附日志尚未覆盖原生 NS 绑定和逐笔 I/O。
 
 ## 1. 从模型层查到 Bundle 和 Namespace
 
@@ -110,7 +110,7 @@ kv_ns_ids:
   mamba: "102"
 ```
 
-编号取自 [示例 YAML](../../../examples/ucm_asu_glm53_flash.yaml)。字典模式下三个组使用不同的非空字符串 ID。若只配置单值 `kv_ns_ids: "100"`，各组使用同一个 Namespace，仍各自生成 Block ID。
+编号取自 [示例 YAML](../../../examples/ucm_asu_sglang.yaml)。字典模式下三个组使用不同的非空字符串 ID。若只配置单值 `kv_ns_ids: "100"`，各组使用同一个 Namespace，仍各自生成 Block ID。
 
 ### 对照启动日志
 

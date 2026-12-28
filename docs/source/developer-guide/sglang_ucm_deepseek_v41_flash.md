@@ -171,7 +171,7 @@ TP8 对应每 rank 4 个 Store 实例，共 32 个本地实例。
 
 ### 四个 Store 分别使用哪个 ASU namespace
 
-从仓库根目录执行 `bash examples/sglang_asu_deepseek_v41_mix.sh`，默认开启 DSpark，使用 [V4.1 的 fake ASU 配置](../../../examples/ucm_asu_deepseek_v41.yaml)。各 rank 和各 Store 共用同一份字典。
+启动前，在公共 YAML 中只启用 DeepSeek V4.1 Flash 的整段 `kv_ns_ids`，注释掉另外两段。从仓库根目录执行 `bash examples/sglang_asu_deepseek_v41_mix.sh`，默认开启 DSpark，使用 [V4.1 的 fake ASU 配置](../../../examples/ucm_asu_sglang.yaml)。各 rank 和各 Store 共用同一份字典。
 
 ```yaml
 kv_ns_ids:
@@ -444,7 +444,7 @@ flowchart TD
 
 Encoder Replay 下，SGLang 跳过主模型 SWA 及与它打包的 Draft SWA，GPU 上仍保留当前请求所需的窗口。四个导出池是 C1 KV、C1 Indexer、C2 KV、C2 Indexer。UCM 将它们合成 C1 和 C2 两组，因此 ASU 只对 NS 102、103 执行 PUT、查询和 GET。 [窗口分配](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py#L1050-L1057) · [SGLang 设备池导出](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/mem_cache/hybrid_cache/linker_pool_assembler.py#L255-L333)
 
-沿用[四组 namespace 配置](../../../examples/ucm_asu_deepseek_v41.yaml)即可。每个 rank 完整查询一轮时，保留两次 `lookup_on_prefix()`，省去两次 SWA `lookup()`。若要验证四个 namespace 的 PUT/GET，应使用页式 SWA 并确认日志出现四组 Store。
+沿用[四组 namespace 配置](../../../examples/ucm_asu_sglang.yaml)即可。每个 rank 完整查询一轮时，保留两次 `lookup_on_prefix()`，省去两次 SWA `lookup()`。若要验证四个 namespace 的 PUT/GET，应使用页式 SWA 并确认日志出现四组 Store。
 
 ### 页式 SWA 示例，768 tokens 一次 Prefill 的 P1、P2、P3
 

@@ -12,7 +12,8 @@ host=${SGLANG_HOST_IP:-141.111.65.134}
 port=${PORT:-30002}
 enable_ucm=${ENABLE_UCM:-1}
 enable_mtp=${ENABLE_MTP:-1}
-ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu_glm53_flash.yaml"}
+# Select this model in the shared YAML before launching.
+ucm_config_file=${UCM_CONFIG_FILE:-"$script_dir/ucm_asu_sglang.yaml"}
 log_dir=${LOG_DIR:-/home/z00591349/logs}
 log_file=${LOG_FILE:-}  # Use '-' for stdout only.
 

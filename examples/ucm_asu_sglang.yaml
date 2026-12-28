@@ -1,20 +1,34 @@
-# GLM-5.3-Flash, local ASU fake transport for linker checks.
-# To share one namespace, replace the mapping with kv_ns_ids: "100".
+# SGLang mix · ASU fake transport
+use_layerwise: true
 ucm_connectors:
   - ucm_connector_name: UcmPipelineStore
     ucm_connector_config:
       store_pipeline: "ASU"
       storage_backends: "/home/z00591349/linker/test1"
       asu_mode: "client"
-      asu_client_id: "ucm-sglang-glm53-flash"
+      asu_client_id: "ucm-sglang-mix"
       asu_trans_provider_backend: "fake"
       asu_fake_backend_path: "/home/z00591349/kvcache/test1"
       asu_fake_backend_complete_immediately: false
       asu_ids: [1]
+      # 启动前只启用当前模型的整段 kv_ns_ids，其余两段保持注释。
+      # GLM-5.2
       kv_ns_ids:
-        dsa: "100"
-        dsamtp: "101"
-        mamba: "102"
+        dsa: "100"     # DSA KV + Indexer
+        dsamtp: "101"  # DSA + MTP
+
+      # GLM-5.3 Flash
+      # kv_ns_ids:
+      #   dsa: "100"     # DSA KV + Indexer
+      #   dsamtp: "101"  # DSA + MTP
+      #   mamba: "102"   # KDA Temporal + Conv
+
+      # DeepSeek V4.1 Flash
+      # kv_ns_ids:
+      #   swa1: "100"    # 主模型 SWA
+      #   swa2: "101"    # SWA + DSpark
+      #   c1: "102"      # C1 KV + Indexer
+      #   c2: "103"      # C2 KV + Indexer
 
       asu_fake_backend_latency_ms: 0
       asu_fake_backend_worker_threads: 8
