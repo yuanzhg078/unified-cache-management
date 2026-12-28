@@ -11,7 +11,7 @@ ucm_connectors:
       asu_fake_backend_complete_immediately: false
       asu_ids: [1]
 
-      # 启动前只启用当前模型的整段 kv_ns_ids，另一段保持注释。
+      # 启动前只启用当前模型的整段 kv_ns_ids，其余三段保持注释。
       # DeepSeek V4.1 Flash
       kv_ns_ids:
         swa1: "100"    # 主模型 SWA
@@ -24,6 +24,17 @@ ucm_connectors:
       #   dsa: "100"     # DSA KV + Indexer
       #   dsamtp: "101"  # DSA + MTP
       #   mamba: "102"   # KDA Temporal + Conv
+
+      # MiniMax M3.1 Flash
+      # kv_ns_ids:
+      #   kv: "100"      # 主模型 KV + Indexer
+      #   draft: "101"   # DSpark 独立草稿池
+
+      # Qwen3.8 Flash Next
+      # kv_ns_ids:
+      #   qsa: "100"     # 主模型 K + V + 压缩索引 K
+      #   mamba: "101"   # GDN Temporal + Conv
+      #   qsamtp: "102"  # QSA + MTP
 
       asu_fake_backend_latency_ms: 0
       asu_fake_backend_worker_threads: 8

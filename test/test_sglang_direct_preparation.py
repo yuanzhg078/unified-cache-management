@@ -387,6 +387,24 @@ class LayoutPreparationTest(unittest.TestCase):
             config = factory.create_connector.call_args.args[1]
             self.assertRegex(config["unique_id"], r"^[0-9a-f]{32}_swa1$")
 
+    def test_asu_minimax_and_qwen_store_suffixes(self):
+        resolve = adapter_module.UcmDirectStoreAdapter._asu_pool_suffix
+        mini = {"kv": "100", "draft": "101"}
+        qwen = {"qsa": "100", "mamba": "101", "qsamtp": "102"}
+        self.assertEqual(resolve({"kv", "indexer"}, 3, mini), "kv")
+        self.assertEqual(resolve({"draft"}, 2, mini), "draft")
+        self.assertEqual(resolve({"kv", "indexer"}, 3, qwen), "qsa")
+        self.assertEqual(resolve({"kv", "indexer"}, 6, qwen), "qsamtp")
+        self.assertEqual(resolve({"mamba"}, 2, qwen), "mamba")
+
+    def test_asu_rejects_unexpected_qsa_layout(self):
+        resolve = adapter_module.UcmDirectStoreAdapter._asu_pool_suffix
+        ids = {"qsa": "100", "mamba": "101", "qsamtp": "102"}
+        with self.assertRaisesRegex(ValueError, "QSA tensor count"):
+            resolve({"kv", "indexer"}, 4, ids)
+        with self.assertRaisesRegex(ValueError, "layer mappings"):
+            resolve({"kv"}, 2, ids)
+
     def test_registered_backend_paths_use_group_names(self):
         adapter = self.adapter()
         del adapter._ensure_store_schema

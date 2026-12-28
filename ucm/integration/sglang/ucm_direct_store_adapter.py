@@ -479,6 +479,30 @@ class UcmDirectStoreAdapter:
             return "c2"
         return None
 
+    @staticmethod
+    def _asu_pool_suffix(
+        pool_names: set[str], tensor_count: int, ns_ids: dict[str, str]
+    ) -> str | None:
+        if pool_names == {"mamba"}:
+            return "mamba"
+        if pool_names == {"draft"}:
+            return "draft"
+        if pool_names == {"kv", "indexer"}:
+            # QSA has separate K, V and compressed K even without NextN.
+            if "qsa" in ns_ids:
+                if tensor_count not in (3, 6):
+                    raise ValueError(f"Unexpected QSA tensor count: {tensor_count}")
+                return "qsamtp" if tensor_count == 6 else "qsa"
+            if "kv" in ns_ids:
+                return "kv"
+            return "dsamtp" if tensor_count > 2 else "dsa"
+        if pool_names in ({"kv"}, {"indexer"}) and ("kv" in ns_ids or "qsa" in ns_ids):
+            raise ValueError(
+                "ASU namespace mapping expects KV and indexer in one Store. "
+                "Check the SGLang device pool layer mappings."
+            )
+        return None
+
     def _plan_cache_capacities(
         self,
         by_group: dict[str, list[UcmPoolMetadata]],
@@ -639,7 +663,7 @@ class UcmDirectStoreAdapter:
 
         ns_ids = self._store_config.get("kv_ns_ids")
         use_asu_namespaces = self.store_pipeline == "ASU" and isinstance(ns_ids, dict)
-        glm_namespaces: set[str] = set()
+        used_namespaces: set[str] = set()
         for prepared in prepared_groups:
             group = prepared.group
             members = prepared.members
@@ -659,26 +683,21 @@ class UcmDirectStoreAdapter:
                 )
                 pool_names = {member.pool_name for member in members}
                 suffix = self._store_suffix(pool_names, prepared.layer_tensor_size_list)
-                if use_asu_namespaces and pool_names in ({"mamba"}, {"kv", "indexer"}):
-                    if pool_names == {"mamba"}:
-                        suffix = "mamba"
-                    else:
-                        # Packed NextN adds a draft tensor to both KV and indexer.
-                        suffix = (
-                            "dsamtp"
-                            if len(prepared.layer_tensor_size_list) > 2
-                            else "dsa"
-                        )
-                    namespace = ns_ids.get(suffix)
-                    if not isinstance(namespace, str) or not namespace:
-                        raise ValueError(
-                            f"Expected a nonempty string for kv_ns_ids.{suffix}"
-                        )
-                    if namespace in glm_namespaces:
-                        raise ValueError(
-                            f"Duplicate ASU namespace {namespace} for {group}"
-                        )
-                    glm_namespaces.add(namespace)
+                if use_asu_namespaces and suffix is None:
+                    suffix = self._asu_pool_suffix(
+                        pool_names, len(prepared.layer_tensor_size_list), ns_ids
+                    )
+                    if suffix is not None:
+                        namespace = ns_ids.get(suffix)
+                        if not isinstance(namespace, str) or not namespace:
+                            raise ValueError(
+                                f"Expected a nonempty string for kv_ns_ids.{suffix}"
+                            )
+                        if namespace in used_namespaces:
+                            raise ValueError(
+                                f"Duplicate ASU namespace {namespace} for {group}"
+                            )
+                        used_namespaces.add(namespace)
                 if suffix is not None:
                     if suffix in suffixes:
                         raise ValueError(f"Duplicate Store suffix {suffix} for {group}")

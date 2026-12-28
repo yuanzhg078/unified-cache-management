@@ -71,7 +71,7 @@ summary{font-weight:600;cursor:pointer;color:#345571}
 .sourceSteps li{scroll-margin:24px}.sourceSteps li:focus{outline:2px solid #218279;outline-offset:3px;border-radius:6px;background:#f2faf8}
 #vresult .sourceGuide{margin-top:16px}
 .a5pool{border-left:4px solid #087d76}.a5pool header b{font-size:22px}.a5pool small{display:block;margin-top:8px}
-@media(max-width:640px){.framework{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.framework button{line-height:1.4}}
+@media(max-width:640px){.framework{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.framework button{line-height:1.4}.framework:has(#vlTab[hidden]){display:flex}}
 .readmath{margin:12px 0;padding:11px 14px;border-radius:9px;background:#f2f7fb;font-size:14px}
 .readmath small{display:block;margin-top:3px}.readmath span{color:#94a7b4}
 .mathcaption{font-size:13px;color:#45617a;margin-bottom:5px}
@@ -222,7 +222,7 @@ label.prec-row:focus-within{outline:2px solid #187a9e;outline-offset:1px}
 <main>
 <header><b>UCM　/　KV CACHE</b><small id="version"></small></header>
 <h1>模型缓存与存储布局</h1>
-<nav><button id="glm52Tab">GLM-5.2 · DSA</button><button id="glm53Tab">GLM-5.3-Flash</button><button id="v41Tab">DeepSeek V4.1 Flash</button></nav>
+<nav><button id="glm52Tab">GLM-5.2 · DSA</button><button id="glm53Tab">GLM-5.3-Flash</button><button id="v41Tab">DeepSeek V4.1 Flash</button><button id="miniTab">MiniMax M3.1 Flash</button><button id="qwenTab">Qwen3.8 Flash Next</button></nav>
 <div class="framework" aria-label="选择查看内容">
 <button id="sgTab" aria-pressed="true">SGLang → UCM 存储</button>
 <button id="ascTab" aria-pressed="false">vLLM Ascend · A5</button>
@@ -254,13 +254,13 @@ label.prec-row:focus-within{outline:2px solid #187a9e;outline-offset:1px}
 <fieldset class="precision" id="sgPrecision"></fieldset></section>
 <div id="summary" aria-live="polite"></div>
 <div id="view"></div>
-<footer>按 SGLang DevicePoolEntry 的导出规则计算。默认使用示例数据，未连接运行实例。片段按每层每种导出数据各计一份，Indexer 含 Scale。KDA 按前缀边界保存快照。数字不代表每次请求的 I/O 次数、字节数或 Store 数量。<br>参数栏只显示相关选项，省略后端、资源预算和其他启动配置。</footer>
+<footer>按 SGLang DevicePoolEntry 的导出规则计算。默认使用示例数据，未连接运行实例。片段按每层每种导出数据各计一份，仅 GLM 和 DeepSeek 示例的 Indexer 计入 Scale。KDA 按前缀边界保存快照。数字不代表每次请求的 I/O 次数、字节数或 Store 数量。<br>参数栏只显示相关选项，省略后端、资源预算和其他启动配置。</footer>
 </div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 // Index by cache configuration, independently of the displayed tab order.
-const tabs=[$('glm53Tab'),$('v41Tab'),$('glm52Tab')];
+const tabs=[$('glm53Tab'),$('v41Tab'),$('glm52Tab'),$('miniTab'),$('qwenTab')];
 let model=tabs.indexOf($('glm52Tab')),selected=0,mode=0;
 // vLLM cache specs only. SGLang uses DevicePoolEntry below.
 // A5 example branches from vllm-ascend 81ab92e04 and vLLM 1c9ba07d4a.
@@ -643,7 +643,9 @@ const sgExamples=[
  {...dsaPages(4),rank:512,rope:0,heads:64,dim:128,kernel:4,tp:8,
   source:'GLM-5.3 Flash · TP8 · DCP1'},
  {pageSize:256,indexPageSize:64,source:'V4.1 Flash · H20-3e · TP8 · KVLayout.V4'},
- {...dsaPages(1),rank:512,rope:64,source:'GLM-5.2 · DSA 测试布局 · DCP1 · 未实测'}
+ {...dsaPages(1),rank:512,rope:64,source:'GLM-5.2 · DSA 测试布局 · DCP1 · 未实测'},
+ {pageSize:128,indexPageSize:128,kpool:1,source:'MiniMax M3.1 Flash · H20 · TP8'},
+ {pageSize:64,indexPageSize:16,kpool:4,source:'Qwen3.8 Flash Next · H20 · TP8'}
 ];
 // MLATokenToKVPool, DSATokenToKVPool and IndexKeyCache._buffer_shape.
 function glmRow(key,cfg){
@@ -682,6 +684,45 @@ function v4Page(key,pageSize){
  const payload=slots*record;
  return {index,ratio,slots,record,payload,row:index?payload:up(payload,576)}
 }
+// Projected Hopper layouts, one rank. Main K and V use separate buffers.
+function projectedLayout(m,layers,add,draft){
+ const {pageSize,indexPageSize}=sgExamples[m];
+ const full=m===3?layers:layers.filter(i=>i%4===3);
+ const dim=m===3?128:256,width=m===3?2:1;
+ function part(name,ids,entry,shape,formula,isDraft=false){
+  add(name,ids,isDraft,{entry,raw:prod(shape),row:prod(shape.slice(1)),span:shape[0],formula})
+ }
+ // Packed entries enumerate component first, then target/draft buffer.
+ const kvShape=[pageSize,1,dim,width];
+ const kvFormula=pageSize+' token × 1 个本地 KV 头 × '+dim+' 维 × '+width+' B';
+ for(const name of ['K','V']){
+  part(name,full,'kv',kvShape,kvFormula);
+  if(draft&&m===4)part('Draft '+name,[full[0]],'kv',kvShape,kvFormula,true)
+ }
+ part(m===3?'K-only Indexer':'QSA Indexer',full,'indexer',[indexPageSize,128,width],
+  indexPageSize+' 个索引向量 × 128 维 × '+width+' B');
+ if(draft){
+  // MiniMax sidecar has its own mapping. Qwen packs D0 with the first QSA layer in this projection.
+  if(m===3){
+   for(const name of ['K','V'])part('Draft '+name,layers.slice(0,5),'draft',kvShape,kvFormula,true)
+  }else part('Draft QSA Indexer',[full[0]],'indexer',[indexPageSize,128,width],
+   indexPageSize+' 个索引向量 × 128 维 × '+width+' B',true)
+ }
+ if(m===4){
+  const linear=layers.filter(i=>i%4!==3);
+  part('GDN Temporal',linear,'mamba',[48/8,128,128,2],'48 ÷ 8 个本地 V 头 × 128 × 128 × 2 B');
+  part('GDN Conv',linear,'mamba',[(16*2+48)*128/8,3,2],'(16 + 16 + 48) × 128 ÷ 8 通道 × 3 个历史位置 × 2 B')
+ }
+}
+function projectedGuide(pools,dot){
+ const mini=model===3;
+ return '<section><header><h2>片段大小推算</h2><b>H20 · TP8 · 单 rank</b></header><p>'+
+  (mini?'一页 128 个 token。4 个 KV 头在 8 个 rank 间复制，每个 rank 保存 1 个头。每层另存索引 K，不存索引 V。':
+   '一页 64 个 token。2 个 KV 头在 8 个 rank 间复制，每个 rank 保存 1 个头。QSA 每 4 个 token 压缩为 1 个索引向量。GDN 按状态槽保存快照。')+
+  '</p>'+pools.map(p=>'<div class="amount"><span>'+dot(p)+'<small>　'+p.formula+'</small></span><b>'+fmt(p.raw)+'</b></div>').join('')+
+  '<p><small>按独立的 K、V 和索引缓冲区估算。'+(mini?'<a href="https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/blob/main/dspark/config.json">DSpark 配置</a>':'不计 PLE 附加状态及请求内的 QSA 暂存环。')+
+  ' <a href="https://huggingface.co/'+(mini?'MiniMaxAI/MiniMax-M3.1-Flash':'Qwen/Qwen3.8-Flash-Next')+'/blob/main/config.json">模型配置</a></small></p></section>'
+}
 function fragmentSpec(m,name){
  const key=name.replace(/^Draft /,'');
  const example=sgExamples[m];
@@ -696,12 +737,13 @@ function fragmentSpec(m,name){
 const asuBytes=p=>up(p.raw,512);
 const bytes=p=>mode===1?asuBytes(p):p.raw;
 const fmt=n=>n.toLocaleString('en-US')+' B';
-const colors=['#087d76','#4264cf','#b47715','#9b4ab7','#db5862','#55677f'];
+const colors=['#087d76','#4264cf','#b47715','#9b4ab7','#db5862','#55677f','#3188a4','#84662f'];
 function layout(m,packed,replay){
- const layers=Array.from({length:[45,40,78][m]},(_,i)=>i);
+ const layers=Array.from({length:[45,40,78,60,48][m]},(_,i)=>i);
  const pools=[];
- function add(name,ids,draft=false){pools.push({name,ids,draft,...fragmentSpec(m,name),color:colors[pools.length]})}
- if(m===0){
+ function add(name,ids,draft=false,spec=fragmentSpec(m,name)){pools.push({name,ids,draft,...spec,color:colors[pools.length]})}
+ if(m>=3)projectedLayout(m,layers,add,packed);
+ else if(m===0){
   const full=layers.filter(i=>i%4===3),linear=layers.filter(i=>i%4!==3);
   add('DSA KV',full);add('DSA Indexer',full);add('KDA Temporal',linear);add('KDA Conv',linear);
  }else if(m===1){
@@ -724,9 +766,10 @@ function ranges(ids){
  }
  return r.join('、<wbr>')
 }
-// For these three layouts each family has one source and a shared layer mapping.
+// For these layouts each family has one source and a shared layer mapping.
 // Packed draft fragments extend the schema of the target layer in that family.
 function poolName(p){
+ if(p.entry)return p.entry;
  const base=p.name.replace(/^Draft /,'').replace(/^DSA /,'');
  return base.startsWith('KDA')?'mamba':base.startsWith('C')?
   'deepseek_v4_'+base.toLowerCase().replace(/ kv$/,'').replace(' ','_'):base.toLowerCase()
@@ -734,7 +777,7 @@ function poolName(p){
 function storeLayout(pools){
  const groups=new Map();
  for(const p of pools){
-  const family=p.name.includes('SWA')?'swa':p.name.startsWith('KDA')?'mamba':
+  const family=p.entry==='draft'||p.entry==='mamba'?p.entry:p.name.includes('SWA')?'swa':p.name.startsWith('KDA')?'mamba':
    p.name.startsWith('C1')?'deepseek_v4_c1':p.name.startsWith('C2')?'deepseek_v4_c2':'kv';
   if(!groups.has(family))groups.set(family,new Map());
   const rows=groups.get(family);
@@ -790,7 +833,7 @@ function poolDiagram(entries,stores){
   });
   right.forEach((g,j)=>{
    const cy=center(right,j),draft=g.parts.some(p=>p.draft);
-   const id=g.ids.length<=4?'L'+g.ids.join('、'):(g.ids.at(-1)-g.ids[0]+1===g.ids.length?'L'+g.ids[0]+'～'+g.ids.at(-1):g.ids.length+' 层');
+   const id=g.family==='draft'?'D0～D4':g.ids.length<=4?'L'+g.ids.join('、'):(g.ids.at(-1)-g.ids[0]+1===g.ids.length?'L'+g.ids[0]+'～'+g.ids.at(-1):g.ids.length+' 层');
    group+=rect(644,cy-33,332,'#eaf7f3','#b6dfd6')+label(658,cy-6,g.name)+
     label(658,cy+17,g.label+' · '+id+' · '+g.ids.length+' 分片'+(draft?' · 含 Draft':''),true)
   });
@@ -1032,11 +1075,11 @@ function sgPageMapping(pools){
 // Mirror _build_pool_bundles and _pool_metadata. A split Store still sees
 // all nonempty buffer views of each member entry, not only its shard layers.
 function shardView(stores,entries){
- const name=g=>({kv:'DSA',mamba:'KDA',deepseek_v4_c1:'C1',deepseek_v4_c2:'C2',swa:'SWA'}[g.family])+
+ const name=g=>g.family==='draft'?'DSpark · 独立池':({kv:model===3?'MiniMax KV':model===4?'QSA':'DSA',mamba:model===4?'GDN':'KDA',deepseek_v4_c1:'C1',deepseek_v4_c2:'C2',swa:'SWA'}[g.family])+
   (g.parts.some(p=>p.draft)?' + Draft':'');
  const tone=p=>{
   const pair=p.draft?['#77469d','#f6effc']:p.name.endsWith('Indexer')?['#3758b4','#edf2ff']:
-   p.name==='KDA Conv'?['#8c5614','#fff5e4']:['#066f67','#e5f6f3'];
+   p.name.endsWith(' Conv')?['#8c5614','#fff5e4']:['#066f67','#e5f6f3'];
   return '--ink:'+pair[0]+';--tint:'+pair[1]
  };
  const root=$('sgShards');
@@ -1054,19 +1097,21 @@ function shardView(stores,entries){
   const stride=parts.reduce((sum,p)=>sum+asuBytes(p),0);
   const tensorList='['+parts.map(p=>p.raw).join(', ')+']';
   const mini='<span class="sh-mini" aria-hidden="true">'+parts.map(p=>'<i style="'+tone(p)+'"></i>').join('')+'</span>';
-  const layers=g.ids.map((id,i)=>'<button type="button" data-shard="'+i+'" aria-label="Shard '+i+'，模型层 L'+id+'" title="Shard '+i+' · L'+id+'">'+
-   (n<=4?'Shard '+i+' · ':'')+'L'+id+mini+'</button>').join('');
+  const prefix=g.family==='draft'?'D':'L';
+  const layers=g.ids.map((id,i)=>'<button type="button" data-shard="'+i+'" aria-label="Shard '+i+'，层 '+prefix+id+'" title="Shard '+i+' · '+prefix+id+'">'+
+   (n<=4?'Shard '+i+' · ':'')+prefix+id+mini+'</button>').join('');
   const cols=Math.ceil(n/Math.ceil(n/18)),narrow=Math.ceil(n/Math.ceil(n/7));
   for(const b of root.querySelectorAll('[data-store]'))b.setAttribute('aria-pressed',+b.dataset.store===index);
   const len=sgExamples[model].pageSize;
   const viewName=kda?'1 个状态槽的快照':'1 个 '+unit+'（'+len+' 个 token）';
   const indexCount=p=>p.name.endsWith('Indexer')&&p.page?p.page.slots/sgExamples[model].indexPageSize:1;
   const originCount=Math.max(...parts.map(indexCount));
-  const source=low?'mem_cache/hybrid_cache/hybrid_pool_assembler.py:630–656':
+  const source=model===3?'mem_cache/memory_pool.py · MiniMaxSparseKVPool':
+   model===4?(kda?'configs/mamba_utils.py':'mem_cache/qsa_kv_pool.py · QSATokenToKVPool'):low?'mem_cache/hybrid_cache/hybrid_pool_assembler.py:630–656':
    kda?'mem_cache/hybrid_cache/linker_pool_assembler.py:555–581':
    swa?'mem_cache/hybrid_cache/linker_pool_assembler.py:278–308':
    model===0?'mem_cache/hybrid_cache/linker_pool_assembler.py:675–719':'mem_cache/hybrid_cache/linker_pool_assembler.py:404–452';
-  const layoutCode=low?'slots_per_page = page_size // ratio\nindex_pages_per_full_page = slots_per_page // key.page_slots\n…\nbuffer[: full_pages * index_pages_per_full_page]\n.view(torch.uint8)\n.reshape(full_pages, -1)':
+  const layoutCode=model>=3?'推演 · '+parts.map(p=>p.name+' × '+n).join(' + '):low?'slots_per_page = page_size // ratio\nindex_pages_per_full_page = slots_per_page // key.page_slots\n…\nbuffer[: full_pages * index_pages_per_full_page]\n.view(torch.uint8)\n.reshape(full_pages, -1)':
    kda?'buffers = [(pool.mamba_cache.temporal, *pool.mamba_cache.conv) for pool in pools]':
    swa?'components=[[*swa_info.buffers, *draft_swa_buffers]],':
    model===0?'components=[[buffers[layer] for layer in active]],':'components=[[*kvcache.index_k_with_scale_buffer, *draft_indexer_buffers]],';
@@ -1110,11 +1155,11 @@ function shardView(stores,entries){
     const pad=asuBytes(p)-p.raw,at=offset;
     offset+=asuBytes(p);
     const label=isIndex?'Indexer Page':kda?'状态槽':swa?'SWA Page':'KV Page';
-    const cellText=kda?(p.name==='KDA Conv'?'卷积历史':'递归状态'):
+    const cellText=kda?(p.name.endsWith(' Conv')?'卷积历史':'递归状态'):
      isIndex?sgExamples[model].indexPageSize+' 个向量':(p.page?.slots??len)+' 个 KV 向量';
     const cells=('<span>'+cellText+'</span>').repeat(count);
     const desc=kda?'取同一个状态槽中的分量':count>1?'每格 1 页 · 每页 '+fmt(p.raw/count):
-     isIndex?'每个向量覆盖 '+(sgExamples[model].kpool??p.page.ratio)+' 个 token':'每个向量占 '+fmt(p.page?.record??p.glm.row);
+     isIndex?'每个向量覆盖 '+(sgExamples[model].kpool??p.page.ratio)+' 个 token':'每个向量占 '+fmt(p.page?.record??p.glm?.row??p.row);
     const transfer=count>1?count+' 个连续页合成 1 个片段':kda?'1 个状态分量对应 1 个片段':'1 页对应 1 个片段';
     return '<div class="sh-row" style="'+tone(p)+'">'+
      '<div class="sh-box"><span class="sh-role">HBM · '+p.name+' · '+count+' 个 '+label+'</span><div class="sh-pages">'+cells+'</div><small>'+desc+'</small></div>'+
@@ -1126,7 +1171,7 @@ function shardView(stores,entries){
     return '<span style="'+tone(p)+'">'+p.name+' · '+fmt(p.raw)+'</span>'+
      (pad?'<i class="sh-pad" title="填充 '+fmt(pad)+'" role="img" aria-label="填充 '+fmt(pad)+'"></i>':'')
    }).join('');
-   body.querySelector('.sh-focus').innerHTML='<header class="sh-top"><h3>Shard '+shard+' · L'+layer+' · '+viewName+'</h3>'+
+   body.querySelector('.sh-focus').innerHTML='<header class="sh-top"><h3>Shard '+shard+' · '+prefix+layer+' · '+viewName+'</h3>'+
     '<small>ASU 起点 = '+shard+' × '+number(stride)+' = '+fmt(start)+'</small></header>'+
     '<div class="sh-rail">'+rows+'</div>'+
     '<div class="sh-layout sh-caption"><strong>ASU 中的 Shard '+shard+' · 按偏移顺序排列</strong><small>'+
@@ -1139,7 +1184,7 @@ function shardView(stores,entries){
   focusShard(g.family==='deepseek_v4_c2'?1:0)
  }
  for(const b of root.querySelectorAll('[data-store]'))b.onclick=()=>draw(+b.dataset.store);
- draw(Math.max(0,stores.findIndex(g=>g.family==='deepseek_v4_c1')))
+ draw(Math.max(0,stores.findIndex(g=>model>=3?g.parts.some(p=>p.draft):g.family==='deepseek_v4_c1')))
 }
 
 function storeMath(g){
@@ -1152,42 +1197,74 @@ function storeMath(g){
 }
 function show(){
  const on=$('link').checked,d=on&&$('draft').checked,r=on&&model===1&&$('replay').checked;
+ const projected=model>=3;
+ $('ascTab').hidden=$('vlTab').hidden=projected;
  renderPrecision('sg',r);
  $('draft').disabled=$('replay').disabled=!on;
  $('replayLabel').hidden=model!==1;
- $('draftName').textContent=['Packed MTP','Packed DSpark','单层 Packed NextN'][model];
+ $('draftName').textContent=['Packed MTP','Packed DSpark','单层 Packed NextN','DSpark · 5 层','MTP · NEXTN 1 层'][model];
  tabs.forEach((t,i)=>t.setAttribute('aria-pressed',i===model));
  $('flags').textContent=on?['--enable-unified-cache-external-linker',d?(model===1?'--speculative-algorithm DSPARK --speculative-dspark-block-size 5':'假设传入单层 Draft 池'):'',r?'--enable-encoder-swa-bounded-replay':''].filter(Boolean).join('  '):'未启用 External Linker';
+ if(projected)$('flags').textContent=(on?'External Linker 分组推演':'未启用 External Linker')+' · TP8 · '+(model===3?'NVFP4 权重 · ENABLE_DSPARK=':'BF16 权重 · ENABLE_MTP=')+Number(d)+(d?(model===3?' · --speculative-algorithm DSPARK':' · --speculative-algorithm NEXTN · 3 / 1 / 4'):'');
  const {layers,pools}=layout(model,d,r),blocked=on&&model===0&&d;
  const stores=on&&!blocked?storeLayout(pools):[];
  const entries=on&&!blocked?deviceEntries(pools):[];
+ // Suffixes and IDs mirror examples/ucm_asu_sglang.yaml for each active Store.
+ const nsMap=[
+  {kv:['dsa',100],mamba:['mamba',102]},
+  {swa:['swa1',100],deepseek_v4_c1:['c1',102],deepseek_v4_c2:['c2',103]},
+  null,
+  {kv:['kv',100],draft:['draft',101]},
+  {kv:['qsa',100],mamba:['mamba',101]}
+ ][model];
+ if(nsMap)for(const g of stores){
+  let rule=nsMap[g.family];
+  if(g.parts.some(p=>p.draft)){
+   if(model===1)rule=['swa2',101];
+   if(model===4)rule=['qsamtp',102]
+  }
+  [g.suffix,g.ns]=rule
+ }
  const total=on?pools.reduce((a,p)=>a+p.ids.length,0):0;
  const extra=on?pools.filter(p=>p.draft).reduce((a,p)=>a+p.ids.length,0):0;
- $('summary').innerHTML=blocked?'<p class="warn">本地版本的 FULL + MAMBA 路径拒绝 Packed MTP。关闭此选项可查看主模型布局。</p>':'<div class="stats">'+[['模型层数',layers.length],['SGLang 池条目',entries.length],['Draft 片段',extra],['导出片段合计',total],['UCM Store 数',stores.length]].map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('')+'</div>';
+ $('summary').innerHTML=blocked?'<p class="warn">本地版本的 FULL + MAMBA 路径拒绝 Packed MTP。关闭此选项可查看主模型布局。</p>':'<div class="stats">'+[['模型层数',layers.length],['SGLang 池条目',entries.length],['Draft 片段',extra],[projected?'预计片段数':'导出片段合计',total],[projected?'预计 Store 数':'UCM Store 数',stores.length]].map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('')+'</div>';
  const view=$('view');
- const mapping=sgPageMapping(pools);
+ const mapping=projected?'':sgPageMapping(pools);
+ const draftNote=model===3?'DSpark 的 D0～D4 分别借用 L0～L4 的传输时序。草稿池只有 5 层，层映射与主模型不同，因此独立成组。':
+  '假设把唯一的 MTP 层 D0（K、V、压缩索引 K）打包到首个 QSA 层 L3。L3 的片段数从 3 增至 6，单独成组。其余 11 层 QSA 和 36 层 GDN 各保留一组。';
+ if(projected&&on){
+  stores.forEach(g=>{
+   g.kind=g.family==='draft'?'DSpark':g.family==='mamba'?'GDN':model===3?'主模型':g.ns===102?'QSA + MTP':'QSA';
+  });
+  $('summary').insertAdjacentHTML('afterbegin','<p class="warn"><b>适配预览 · 未实测</b>　'+
+  (model===3?'H20 使用未打包的缓存，当前 Direct Linker 仅支持打包的 NVFP4 缓存。':'当前 Direct Linker 尚不支持 QSA 混合池及其 Packed MTP。')+'</p>');
+  $('summary').insertAdjacentHTML('beforeend','<section><header><h2>每个 rank · '+stores.length+' 个 Store</h2><b>本次分组对应 '+new Set(stores.map(g=>g.ns)).size+' 个 NS</b></header>'+
+   '<div class="legend">'+stores.map(g=>'<span>'+g.label+' · '+g.kind+' → <b>NS '+g.ns+'</b>（'+g.ids.length+' 层）</span>').join('')+'</div>'+
+   '<p>'+(d?draftNote:'开启 '+(model===3?'DSpark':'MTP')+' 可查看草稿层如何改变分组。')+'</p><small>启动前在 ucm_asu_sglang.yaml 中只启用本模型的 kv_ns_ids 配置段。假设主 KV 和 Indexer 的层映射完全一致，每个 Store 独立使用一个 NS。</small></section>');
+ }
  if(blocked||!on){
   view.innerHTML=(blocked?'':'<section>当前没有通过 External Linker 向 UCM 导出缓存。模型仍会使用设备端缓存。</section>')+mapping;
   return
  }
  const dot=p=>'<em style="background:'+p.color+'"></em>'+p.name;
  const at=i=>pools.filter(p=>p.ids.includes(i));
- const note=model===0?'每四层中的前三层保存 KDA 状态，第四层保存 DSA 缓存。最后的 L44 属于 KDA。':model===1?(r?'窗口缓存由重放重建，主模型和 Draft 均不导出 SWA。':'C2 在 L2、L8、L14 保存，C1 在 L20 保存。'+(d?' Draft 0～2 与 L0～2 打包，L37～39 提供前向特征。':'')):'21 层独立计算 Top-K，57 层复用结果。External Linker 关闭了共享层的 Indexer 省略优化，全部 78 层均导出 Indexer。'+(d?' Draft 0 与 L0 打包，无独立 Draft 分片。':'');
+ const note=model===3?'60 层均保存主 K、V 和索引 K。三者共享页索引和层映射，主模型合为一个 Store。':
+ model===4?'每四层中的前三层保存 GDN 状态，第四层保存 QSA 缓存。12 层 QSA 和 36 层 GDN 使用不同的索引来源。':model===0?'每四层中的前三层保存 KDA 状态，第四层保存 DSA 缓存。最后的 L44 属于 KDA。':model===1?(r?'窗口缓存由重放重建，主模型和 Draft 均不导出 SWA。':'C2 在 L2、L8、L14 保存，C1 在 L20 保存。'+(d?' Draft 0～2 与 L0～2 打包，L37～39 提供前向特征。':'')):'21 层独立计算 Top-K，57 层复用结果。External Linker 关闭了共享层的 Indexer 省略优化，全部 78 层均导出 Indexer。'+(d?' Draft 0 与 L0 打包，无独立 Draft 分片。':'');
  view.innerHTML='<section><h2>逐层查看</h2><div class="mode"><button>类型等宽</button><button>ASU 存储大小</button><button>原始传输大小</button></div><small id="basis"></small><div id="tip" hidden></div><div class="legend">'+pools.map(p=>'<span>'+dot(p)+'</span>').join('')+'</div><div class="grid">'+layers.map(i=>'<button class="cell" data-i="'+i+'">L'+i+'<span class="bars">'+at(i).map(p=>'<i style="background:'+p.color+'"></i>').join('')+'</span></button>').join('')+'</div><aside id="detail" aria-live="polite"></aside></section>';
  const shards=stores.reduce((n,g)=>n+g.ids.length,0);
  view.insertAdjacentHTML('afterbegin','<section id="stores"><header><h2>④ UCM Store 明细</h2><b>每个 rank · '+stores.length+' 个 Store · '+shards+' 个分片</b></header>'+
  '<small>每个 Bundle 对应一个 Store。按索引来源、层映射和片段大小分组。编号仅用于页面定位，名称按原始字节数推算。</small>'+
  '<div class="storegrid">'+stores.map(g=>'<article class="storecard"><header><strong>'+g.label+'</strong><b>'+g.ids.length+' 个分片</b></header>'+
  '<code>'+g.name+'</code><div class="legend">'+g.parts.map(p=>'<span>'+dot(p)+'</span>').join('')+'</div>'+
- '主模型层号　'+ranges(g.ids)+storeMath(g)+'</article>').join('')+'</div>'+
- (extra?'<p>Draft 跟随对应的主模型层打包。包含 Draft 的层单独分组，组内同时保存主模型与 Draft 数据。</p>':'')+'</section>');
+ (g.family==='draft'?'草稿层号 D':'主模型层号 L')+ranges(g.ids)+(nsMap?'<p><b>'+g.suffix+' → NS '+g.ns+'</b></p>':'')+storeMath(g)+'</article>').join('')+'</div>'+
+ (extra&&projected?'<p>'+draftNote+'</p>':extra?'<p>Draft 跟随对应的主模型层打包。包含 Draft 的层单独分组，组内同时保存主模型与 Draft 数据。</p>':'')+'</section>');
  const nativeRows=entries.map(e=>{
   const count=e.parts.reduce((n,p)=>n+p.ids.length,0);
-  return '<tr><td><code>'+e.name+'</code><small>索引来源　'+e.source+'</small></td><td>'+ranges(e.ids)+'</td><td><div class="legend">'+e.parts.map(p=>'<span>'+dot(p)+(p.draft?'（随 L'+ranges(p.ids)+'）':'')+'</span>').join('')+'</div></td><td>'+count+'</td></tr>'
+  return '<tr><td><code>'+e.name+'</code><small>索引来源　'+e.source+'</small></td><td>'+ranges(e.ids)+'</td><td><div class="legend">'+e.parts.map(p=>'<span>'+dot(p)+(p.draft?(model===3?'（独立 D0～D4）':model===4?'（D0 随 L3）':'（随 L'+ranges(p.ids)+'）'):'')+'</span>').join('')+'</div></td><td>'+count+'</td></tr>'
  }).join('');
  view.insertAdjacentHTML('afterbegin','<section><header><h2>① SGLang 原生缓存池</h2><b>'+entries.length+' 个 DevicePoolEntry</b></header>'+
- '<small>按 SGLang 导出给 Linker 的池条目统计。每个条目可以包含多个 Buffer。'+(model===1&&r?'窗口由重放重建，此处不列未导出的 SWA 池。':'')+'</small>'+
- '<table class="native"><thead><tr><th>池名 / 索引来源</th><th>主模型层号</th><th>缓存内容</th><th>片段数</th></tr></thead><tbody>'+nativeRows+'</tbody></table><p>'+note+'</p></section>'+sgFormula(pools,dot)+mapping+
+ '<small>'+(projected?'以下按适配后的预期映射统计。':'按 SGLang 导出给 Linker 的池条目统计。')+'每个条目可以包含多个 Buffer。'+(model===1&&r?'窗口由重放重建，此处不列未导出的 SWA 池。':'')+'</small>'+
+ '<table class="native"><thead><tr><th>池名 / 索引来源</th><th>主模型层号</th><th>缓存内容</th><th>片段数</th></tr></thead><tbody>'+nativeRows+'</tbody></table><p>'+note+'</p></section>'+(projected?projectedGuide(pools,dot):sgFormula(pools,dot))+mapping+
  '<section><header><h2>② Pool 到 Store 的映射</h2><b>'+entries.length+' 个池条目 → '+stores.length+' 个 Store</b></header>'+
  '<small>沿箭头查看分组。索引来源和层映射相同的池先合并，再按每层的片段布局拆分。窄屏可左右滑动。</small>'+poolDiagram(entries,stores)+'</section><section id="sgShards"></section>');
  shardView(stores,entries);
@@ -1197,10 +1274,10 @@ function show(){
  function info(i){
   const src=i<2?i:2+4*Math.floor((i-2)/4);
   const top=model===2?(src===i?' · 独立计算 Top-K':' · 复用 L'+src+' 的 Top-K'):'';
-  const where=stores.filter(g=>g.ids.includes(i)).map(g=>g.label+' / 分片 '+g.ids.indexOf(i));
+  const where=stores.filter(g=>g.ids.includes(i)).map(g=>g.label+(nsMap?' · '+g.suffix+' · NS '+g.ns:'')+' / 分片 '+g.ids.indexOf(i));
   return '<strong>L'+i+' · '+(mode===1?'ASU 占用':'原始传输')+top+'</strong><div class="which">'+(where.join('　')||'无导出分片')+'</div>'+
    at(i).map(p=>'<div class="amount"><span>'+dot(p)+'</span><span>'+fmt(bytes(p))+'</span></div>').join('')+
-   '<div class="amount"><span>'+(at(i).some(p=>p.name.startsWith('KDA'))?'每个状态槽合计':'本层每页合计')+'</span><span>'+fmt(totalAt(i))+'</span></div>'
+   '<div class="amount"><span>'+(at(i).some(p=>poolName(p)==='mamba')?'每个状态槽合计':'本层每页合计')+'</span><span>'+fmt(totalAt(i))+'</span></div>'
  }
  function pick(i){
   selected=i;
@@ -1230,7 +1307,7 @@ function show(){
   });
   $('basis').textContent=['色块等宽，悬停显示原始字节数。','每个片段按 512 B 向上对齐。','按 Linker 原始字节数绘制，未计 ASU 对齐。'][mode]+
    (mode?' 同一模型内按最大层统一缩放，灰色为剩余刻度。':'')+
-   (model===0?' DSA 按页，KDA 按状态槽。':' 按缓存页计算。')+'点击层号固定明细。';
+   (model===4?' QSA 按页，GDN 按状态槽。':model===0?' DSA 按页，KDA 按状态槽。':' 按缓存页计算。')+'点击层号固定明细。';
   cells.forEach((c,i)=>{
    c.querySelectorAll('i').forEach((bar,j)=>bar.style.flex=mode?'0 0 '+(100*bytes(at(i)[j])/max)+'%':'1');
    c.setAttribute('aria-label','L'+i+' '+at(i).map(p=>p.name+' '+fmt(bytes(p))).join('，')+' 合计 '+fmt(totalAt(i)))
@@ -1243,7 +1320,7 @@ function show(){
 // Names identify the example layout. Payload and Scale types come from the
 // same per-component specs used by the size calculator.
 const profiles={
- sg:[['DSA + KDA'],['KVLayout.V4'],['SGLang · DSA']],
+ sg:[['DSA + KDA'],['KVLayout.V4'],['SGLang · DSA'],['MiniMax · TP8'],['Qwen · TP8']],
  cuda:[['BF16 MLA','SM100 · FP8'],['SM90 · fp8_ds_mla','SM100 · MXFP8','SM100 · MXFP8','SM100 · NVFP4'],['BF16 MLA','fp8_ds_mla']],
  asc:[['A5 · SFA','A5 · SFA'],['A5 Packed','FlashMLA Mega'],['A5 · SFA','A5 · SFA']]
 };
@@ -1252,7 +1329,7 @@ function renderPrecision(engine,replay=false){
  const columns=[
   [fixed?'DSA KV':'MLA KV',fixed?'DSA Indexer':'KPool Indexer','KDA 状态'],
   ['SWA','C1/C2 KV','C1/C2 Indexer'],
-  ['MLA KV','Indexer']
+  ['MLA KV','Indexer'],['主 K / V','索引 K'],['QSA K / V','QSA Indexer','GDN 状态']
  ][model];
  const keys=[['MLA KV','KPool Indexer'],['SWA','C1 KV','C1 Indexer'],['MLA KV','Indexer']][model];
  box.style.setProperty('--cols',columns.length);
@@ -1262,7 +1339,9 @@ function renderPrecision(engine,replay=false){
   const cells=fixed?[
    [['BF16','无量化 Scale'],['FP8','Scale FP32']],
    [['FP8 + BF16 RoPE',replay?'Replay 不导出':'Scale E8M0'],['FP8 + BF16 RoPE','Scale E8M0'],['FP4','Scale E8M0']],
-   [['BF16','含 BF16 RoPE'],['FP8','Scale FP32']]
+   [['BF16','含 BF16 RoPE'],['FP8','Scale FP32']],
+   [['BF16','128 token / 页'],['BF16','仅保存 K']],
+   [['FP8','64 token / 页'],['FP8','4 倍压缩'],['BF16','递归与卷积']]
   ][model]:keys.map(key=>{
    const {type,rope,scale}=component(cfg,key);
    const value=type+(rope&&type!=='BF16'?' + BF16 RoPE':'');
@@ -1592,24 +1671,39 @@ function setVModel(){
  for(const key of ['tpField','stateField','alignField'])$(key).hidden=model!==0||(a5&&key==='alignField');
  updateV()
 }
+let previousSgModel=null;
 function framework(v,ascend=false){
  const changed=a5!==ascend;
+ tabs.slice(3).forEach(t=>t.hidden=v);
+ const fallback=v&&model>=3;
+ if(fallback){previousSgModel=model;reset(2)}
+ if(!v&&previousSgModel!==null){
+  const restore=previousSgModel;
+  previousSgModel=null;
+  reset(restore)
+ }
  a5=ascend;
  $('sglang').hidden=v;$('vllm').hidden=!v;
  $('ascFoot').hidden=!a5;$('cudaFoot').hidden=a5;
  $('sgTab').setAttribute('aria-pressed',!v);$('vlTab').setAttribute('aria-pressed',v&&!a5);
  $('ascTab').setAttribute('aria-pressed',a5);
  $('version').textContent=a5?'vLLM Ascend · A5 950DT · 81ab92e04':v?'vLLM · 1c9ba07d4a':'SGLang v1.0.0 · 168f85b3a1';
- if(changed)setVModel();else if(v)updateV();
+ if((changed||fallback)&&model<3)setVModel();else if(v)updateV();
 }
 $('vlTab').onclick=()=>framework(true);$('sgTab').onclick=()=>framework(false);$('ascTab').onclick=()=>framework(true,true);
 $('vReset').onclick=()=>{$('tokens').value=8192;$('tp').value=8;$('align').value=128;$('copies').value=1;setVModel()};
 for(const key of ['format','tp','align','tokens','copies'])$(key).oninput=updateV;
 document.querySelectorAll('#quick button').forEach(b=>b.onclick=()=>{$('tokens').value=b.dataset.t;updateV()});
-function reset(i){model=i;selected=[3,2,3][i];$('link').checked=true;$('draft').checked=$('replay').checked=false;show()}
-tabs.forEach((t,i)=>t.onclick=()=>{if(model!==i){reset(i);setVModel()}});
-for(const id of ['link','draft','replay'])$(id).onchange=show;
+function reset(i){model=i;selected=[3,2,3,0,3][i];$('link').checked=true;$('draft').checked=$('replay').checked=false;show()}
+tabs.forEach((t,i)=>t.onclick=()=>{if(model!==i){previousSgModel=null;reset(i);if(i<3)setVModel()}});
+for(const id of ['link','replay'])$(id).onchange=show;
+$('draft').onchange=()=>{
+ if(model>=3)selected=model===3?0:3;
+ show()
+};
 $('reset').onclick=()=>reset(model);reset(model);setVModel();
 const openAscend=['#ascend','#asc','#a5'].includes(location.hash);
-framework(openAscend||location.hash==='#vllm',openAscend)
+framework(openAscend||location.hash==='#vllm',openAscend);
+if(location.hash==='#minimax')reset(3);
+if(location.hash==='#qwen')reset(4);
 </script></html>
