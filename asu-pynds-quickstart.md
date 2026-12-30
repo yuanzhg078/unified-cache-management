@@ -120,7 +120,7 @@ export MODEL_PATH=/home/models/DeepSeek-V4.1-Flash
 bash examples/start_dsv41_hicache.sh
 ```
 
-[启动脚本](examples/start_dsv41_hicache.sh) 自动设置动态库路径并加载同目录的 YAML。服务默认监听 `127.0.0.1:10010`。
+[启动脚本](examples/start_dsv41_hicache.sh) 自动设置动态库路径并加载同目录的 YAML。服务默认监听 `141.111.65.134:30002`。如果容器无法绑定此地址，启动前请通过 `HOST` 和 `PORT` 指定可用的监听地址和端口。
 
 ### 5.2 GLM-5.3 或其他模型
 
