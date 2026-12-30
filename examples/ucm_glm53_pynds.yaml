@@ -1,0 +1,13 @@
+ucm_connectors:
+  - ucm_connector_name: UcmPipelineStore
+    ucm_connector_config:
+      store_pipeline: ASU
+      asu_client_backend: pynds
+      pynds_config_path: /workspace/pynds_kv/nds_config.conf
+      asu_wait_timeout_ms: 30000
+      # GLM-5.3, Hopper FP8, 64 tokens/page. Match NSIDs to nds_wrapper.conf.
+      # Slot sizes in KiB (kv, indexer): (3198, 174) without MTP,
+      # (3239, 182) with one draft layer packed into both pools.
+      kv_ns_ids:
+        kv: 1
+        indexer: 2

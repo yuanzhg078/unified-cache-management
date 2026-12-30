@@ -36,6 +36,7 @@ ROOT_DIR = os.path.abspath(os.path.dirname(__file__))
 PLATFORM = os.getenv("PLATFORM")
 ENABLE_SPARSE = os.getenv("ENABLE_SPARSE")
 BUILD_UCM_ASU = os.getenv("BUILD_UCM_ASU", "0") not in ("", "0", "false", "False")
+BUILD_UCM_PYNDS = os.getenv("BUILD_UCM_PYNDS", "0") not in ("", "0", "false", "False")
 BUILD_KV_CLIENT_PROVIDER_AIV = os.getenv("BUILD_KV_CLIENT_PROVIDER_AIV", "0") not in (
     "",
     "0",
@@ -170,6 +171,8 @@ def get_v1_cmake_args(install_dir: str) -> list[str]:
 
     if BUILD_UCM_ASU:
         cmake_args += ["-DBUILD_UCM_ASU=ON"]
+    if BUILD_UCM_PYNDS:
+        cmake_args += ["-DBUILD_UCM_PYNDS=ON"]
     if BUILD_KV_CLIENT_PROVIDER_AIV:
         cmake_args += ["-DBUILD_KV_CLIENT_PROVIDER_AIV=ON"]
     if BUILD_KV_CLIENT_PROVIDER_AICPU:
@@ -252,6 +255,8 @@ def check_v1_only_build_options(selected_versions: tuple[str, ...]) -> None:
         conflicts.append("ENABLE_SPARSE")
     if BUILD_UCM_ASU:
         conflicts.append("BUILD_UCM_ASU")
+    if BUILD_UCM_PYNDS:
+        conflicts.append("BUILD_UCM_PYNDS")
     if BUILD_KV_CLIENT_PROVIDER_AIV:
         conflicts.append("BUILD_KV_CLIENT_PROVIDER_AIV")
     if BUILD_KV_CLIENT_PROVIDER_AICPU:

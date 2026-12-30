@@ -15,6 +15,7 @@ import yaml
 from sglang.srt.distributed.parallel_state import get_world_group
 
 from ucm.integration.sglang.metrics import measure_io
+from ucm.integration.sglang.pynds import PyNdsPools
 from ucm.store.factory_v1 import UcmConnectorFactoryV1
 
 try:
@@ -197,6 +198,22 @@ class UnifiedCacheStoreConfig:
 
         cfg = dict(ucm_cfg)
         store_pipeline = cfg.setdefault("store_pipeline", "Posix")
+        if cfg.get("asu_client_backend") == "pynds":
+            if store_pipeline != "ASU" or name != "UcmPipelineStore" or module_path:
+                raise ValueError(
+                    "PyNDS requires the built-in UcmPipelineStore ASU pipeline"
+                )
+            if getattr(storage_config, "dcp_size", 1) != 1:
+                raise ValueError("PyNDS does not support sharded DCP host pages")
+            # Physical pages arrive in v2 registration. No Posix roots or GC.
+            cfg["storage_backends"] = []
+            launch_config = dict(launch_config)
+            for key in ("enable_metrics", "metrics_config_path"):
+                if key in ucm_cfg:
+                    launch_config.setdefault(key, ucm_cfg[key])
+            return UnifiedCacheStoreConfig(
+                module_path, name, cfg, launch_config, split_sizes
+            )
         if store_pipeline != "Posix":
             logger.warning(
                 "SGLang UCM HiCache is configured with store_pipeline=%r; "
@@ -301,6 +318,7 @@ class SglangUcmConnector:
         self.pool_components: Dict[Any, List[tuple[Any, int]]] = {}
         self.pool_component_sizes: Dict[Any, List[int]] = {}
         self.flattened_pools: set[Any] = set()
+        self.pynds = None
 
     @classmethod
     def from_hicache(
@@ -323,6 +341,11 @@ class SglangUcmConnector:
             split_sizes=ucm_store_config.split_sizes,
         )
         connector.ucm_store_config = ucm_store_config
+        if ucm_store_config.config.get("asu_client_backend") == "pynds":
+            connector.pynds = PyNdsPools(ucm_store_config.config)
+            if getattr(mem_pool_host, "kv_buffer", None) is not None:
+                connector.registered_pools["kv"] = mem_pool_host
+            return connector
         if connector.split_sizes is not None:
             connector.registered_pools["kv"] = mem_pool_host
             configs = ucm_store_config.split_store_configs()
@@ -376,6 +399,11 @@ class SglangUcmConnector:
 
     def register_pool_v2(self, host_pool: "HostKVCache", pool_name: Any) -> None:
         """Register an arbitrary hybrid pool and provision fixed-size stores lazily."""
+        if self.pynds is not None:
+            if self.pynds.finalized:
+                raise ValueError("PyNDS cannot add host pools after initMulti")
+            self.registered_pools[pool_name] = host_pool
+            return
         self.registered_pools[pool_name] = host_pool
         if self.ucm_store_config is None:
             raise RuntimeError("UCM connector configuration is not initialized")
@@ -414,6 +442,26 @@ class SglangUcmConnector:
             namespace, component_size, component_count
         )
         self._register_components(pool_name, [cfg], component_sizes)
+
+    def on_host_pools_registered(self):
+        if self.pynds is None or self.pynds.finalized:
+            return
+        plans = self.pynds.prepare(self.registered_pools)
+        try:
+            for pool, configs in plans.items():
+                sizes = [cfg["tensor_size"] for cfg in configs]
+                self._register_components(pool, configs, sizes)
+                if pool == "kv":
+                    if len(sizes) == 1 and self.split_sizes is None:
+                        self.store = self.pool_components.pop(pool)[0][0]
+                    else:
+                        self.split_sizes = tuple(sizes)
+            self.pynds.finalized = True
+        except Exception:
+            self.close()
+            self.pool_components.clear()
+            self.store = None
+            raise
 
     def _register_components(self, pool_name, configs, component_sizes):
         """Publish the pool only after all fixed-size stores are ready."""
@@ -477,6 +525,8 @@ class SglangUcmConnector:
         if not keys:
             return keys, [], []
         page_size = int(getattr(host_pool, "page_size", 1) or 1)
+        if self.pynds is not None:
+            page_size = self.pynds.page_span(host_pool)
         if host_indices is None or len(host_indices) != (len(keys) * page_size):
             raise ValueError(
                 f"Hybrid pool {pool_name} expects {len(keys) * page_size} host indices"
@@ -825,6 +875,9 @@ class SglangUcmConnector:
             return [], [], []
 
         shard_index_list = [0] * len(encoded_keys)
+        if self.pynds is not None:
+            _, ptr_list, _ = self._transfer_meta("kv", encoded_keys, host_indices)
+            return encoded_keys, shard_index_list, ptr_list
         if self.split_sizes is not None:
             _, ptr_list, page_sizes = self._transfer_meta(
                 "kv", encoded_keys, host_indices

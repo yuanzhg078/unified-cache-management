@@ -17,6 +17,13 @@ struct Config {
     // Does not filter KV samples or disable a process-wide KV backend.
     bool enableMetrics{true};
     std::string mode{"client"};
+    std::string clientBackend{"native"};
+    std::vector<std::uintptr_t> hostAddrs;
+    std::vector<std::size_t> hostSizes;
+    std::vector<std::uint32_t> pyndsNsids;
+    std::vector<std::size_t> pyndsPageSizes;
+
+    bool IsPyNds() const { return clientBackend == "pynds"; }
     std::string configPath;
     std::string clientId{"ucm-asu-store"};
     std::string uniqueId;

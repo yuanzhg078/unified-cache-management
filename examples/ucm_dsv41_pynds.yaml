@@ -1,0 +1,14 @@
+ucm_connectors:
+  - ucm_connector_name: UcmPipelineStore
+    ucm_connector_config:
+      store_pipeline: ASU
+      asu_client_backend: pynds
+      pynds_config_path: /workspace/pynds_kv/nds_config.conf
+      asu_wait_timeout_ms: 30000
+      # Example NSIDs for V4.1 Flash on CUDA. Match these to your NDS namespaces.
+      kv_ns_ids:
+        swa: 11
+        deepseek_v4_c1: 12
+        deepseek_v4_c1_indexer: 13
+        deepseek_v4_c2: 15
+        deepseek_v4_c2_indexer: 16

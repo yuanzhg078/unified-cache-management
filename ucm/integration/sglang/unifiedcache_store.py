@@ -68,6 +68,13 @@ class UnifiedCacheStore(HiCacheStorage):
             anchor_entry.host_pool if anchor_entry is not None else mem_pool_host
         )
 
+        if (
+            self.connector is not None
+            and getattr(self.connector, "pynds", None) is not None
+            and self.mem_pool_host is not storage_host_pool
+        ):
+            raise ValueError("PyNDS cannot replace the registered KV anchor")
+
         super().register_mem_pool_host(storage_host_pool)
         if storage_host_pool.layout not in (
             "page_first",
@@ -138,6 +145,11 @@ class UnifiedCacheStore(HiCacheStorage):
         if str(getattr(host_pool_name, "value", host_pool_name)) == "kv":
             return
         self._ensure_initialized().register_pool_v2(host_pool, host_pool_name)
+
+    def on_host_pools_registered(self) -> None:
+        connector = self._ensure_initialized()
+        connector.on_host_pools_registered()
+        self.store = connector.store
 
     @_record_interface_duration
     def batch_exists_v2(

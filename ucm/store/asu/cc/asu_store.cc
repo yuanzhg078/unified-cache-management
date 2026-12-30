@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <dlfcn.h>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -313,7 +314,7 @@ public:
     Status Setup(const Detail::Dictionary& inConfig) override
     {
         auto config = ParseConfig(inConfig);
-        NormalizeAsuShardConfig(config);
+        if (!config.IsPyNds()) { NormalizeAsuShardConfig(config); }
         std::string kvns;
         auto status = ResolveNamespace(inConfig, config.uniqueId, kvns);
         if (status.Failure()) { return status; }
@@ -331,6 +332,14 @@ public:
         kvns_ = std::move(kvns);
         status = AcquireClient(config_, client_);
         if (status.Failure()) { return status; }
+
+        if (config_.IsPyNds()) {
+            std::vector<KVCacheRegistration> registrations;
+            for (std::size_t i = 0; i < config_.hostAddrs.size(); ++i) {
+                registrations.push_back({config_.hostAddrs[i], config_.hostSizes[i]});
+            }
+            return RegisterKVCaches(registrations.data(), registrations.size());
+        }
 
         if (config_.deviceId >= 0 && !config_.gpuKvBufferAddrs.empty()) {
             std::vector<KVCacheRegistration> registrations;
@@ -421,7 +430,8 @@ private:
 
         auto keys = BuildBlockKeys(blocks, num);
         kv::QueryResult queryResult;
-        auto status = Query(keys, queryResult);
+        const auto mode = config_.IsPyNds() ? kv::QueryMode::EXACT : kv::QueryMode::PREFIX;
+        auto status = Query(keys, queryResult, mode);
         if (status.code == AsuStatusCode::TIMEOUT) {
             RecordLookupTimeout();
             return static_cast<ssize_t>(-1);
@@ -448,8 +458,45 @@ public:
     }
 
 private:
+    Status AcquirePyNdsClient(const Config& config, std::shared_ptr<kv::KvClient>& client)
+    {
+        kv::KvClientConfig options;
+        options.attrs = config.clientAttrs;
+        options.defaultWaitTimeoutMs = config.waitTimeoutMs;
+        options.maxInflightTasks = static_cast<std::uint32_t>(config.clientMaxInflightTasks);
+        for (std::size_t i = 0; i < config.pyndsNsids.size(); ++i) {
+            options.namespaceValueSizes.emplace(std::to_string(config.pyndsNsids[i]),
+                                                config.pyndsPageSizes[i]);
+        }
+        const auto it = options.namespaceValueSizes.find(kvns_);
+        if (it == options.namespaceValueSizes.end() || it->second != config.blockSize) {
+            return Status::InvalidParam("PyNDS namespace missing or inconsistent page size");
+        }
+
+#ifdef ASU_BUILD_TESTS
+        if (clientFactory_) {
+            client = clientFactory_(config);
+            return ConvertStatus(client->Init(options));
+        }
+#endif
+        // Only the opt-in path loads the SDK. Reconnect uses the original MR table
+        // even after the last PipelineStore detaches, so the plugin owns the client.
+        static void* plugin = dlopen("$ORIGIN/libucm_pynds.so", RTLD_NOW | RTLD_LOCAL);
+        if (!plugin) {
+            const char* error = dlerror();
+            return Status::Error(std::string("Cannot load PyNDS plugin: ") +
+                                 (error ? error : "check BUILD_UCM_PYNDS and libndskv"));
+        }
+        using Factory = kv::KvClient* (*)();
+        auto getClient = reinterpret_cast<Factory>(dlsym(plugin, "GetPyNdsKvClient"));
+        if (!getClient) { return Status::Error("Missing GetPyNdsKvClient in libucm_pynds.so"); }
+        client = std::shared_ptr<kv::KvClient>(getClient(), [](kv::KvClient*) {});
+        return ConvertStatus(client->Init(options));
+    }
+
     Status AcquireClient(const Config& config, std::shared_ptr<kv::KvClient>& client)
     {
+        if (config.IsPyNds()) { return AcquirePyNdsClient(config, client); }
         std::lock_guard<std::mutex> lock(sharedClientMu);
         client = sharedClient.lock();
         if (client) { return Status::OK(); }
@@ -481,7 +528,7 @@ private:
         for (std::size_t index = 0; index < count; ++index) {
             if (registrations[index].addr == 0 || registrations[index].size == 0) { continue; }
             kv::MemoryRegion region;
-            region.memoryType = kv::MemoryType::DEVICE;
+            region.memoryType = config_.IsPyNds() ? kv::MemoryType::HOST : kv::MemoryType::DEVICE;
             region.addr = static_cast<std::uint64_t>(registrations[index].addr);
             region.size = static_cast<std::uint64_t>(registrations[index].size);
             region.deviceId = config_.deviceId;
@@ -609,6 +656,17 @@ private:
     {
         Config config;
         inConfig.Get("enable_metrics", config.enableMetrics);
+        inConfig.Get("asu_client_backend", config.clientBackend);
+        if (config.IsPyNds()) {
+            inConfig.GetNumbers("host_kv_buffer_addrs", config.hostAddrs);
+            inConfig.GetNumbers("host_kv_buffer_sizes", config.hostSizes);
+            inConfig.GetNumbers("pynds_nsids", config.pyndsNsids);
+            inConfig.GetNumbers("pynds_page_sizes", config.pyndsPageSizes);
+            ReadClientAttr(inConfig, "pynds_config_path", "config_path", config);
+            ReadClientAttr(inConfig, "pynds_agent_config_path", "agent_path", config);
+            // The wrapper drains data IO before handing pages back to HiCache.
+            config.waitTimeoutMs = 30000;
+        }
         inConfig.Get("asu_mode", config.mode);
         inConfig.Get("asu_config_path", config.configPath);
         inConfig.Get("asu_client_id", config.clientId);
@@ -705,6 +763,23 @@ private:
 
     Status CheckConfig(const Config& config)
     {
+        if (config.IsPyNds()) {
+            if (config.hostAddrs.empty() || config.hostAddrs.size() != config.hostSizes.size() ||
+                config.pyndsNsids.empty() ||
+                config.pyndsNsids.size() != config.pyndsPageSizes.size() ||
+                (!config.tensorLayout.empty() && config.tensorLayout != "mla") ||
+                config.tensorSizes.size() != 1 || !config.blockSize ||
+                config.blockSize != config.shardSize || config.blockSize != config.tensorSizes[0] ||
+                config.clientMaxInflightTasks == 0 ||
+                config.clientMaxInflightTasks > std::numeric_limits<std::uint32_t>::max() ||
+                !config.waitTimeoutMs || !config.queryTimeoutMs) {
+                return Status::InvalidParam("Invalid PyNDS host regions, page sizes or task limits");
+            }
+            return Status::OK();
+        }
+        if (config.clientBackend != "native") {
+            return Status::InvalidParam("Unknown ASU client backend: {}", config.clientBackend);
+        }
         if (config.gpuKvBufferAddrs.size() != config.gpuKvBufferSizes.size()) {
             return Status::InvalidParam("GPU KV cache address/size list lengths differ");
         }
@@ -928,14 +1003,18 @@ private:
         throw std::logic_error("unhandled ASU tensor layout");
     }
 
-    AsuStatus Query(const std::vector<kv::CacheKey>& keys, kv::QueryResult& result) const
+    AsuStatus Query(const std::vector<kv::CacheKey>& keys, kv::QueryResult& result,
+                    kv::QueryMode mode = kv::QueryMode::PREFIX) const
     {
         kv::TaskId taskId = kv::kInvalidTaskId;
-        auto status = client_->QueryAsync(kvns_, keys, taskId);
+        auto status = client_->QueryAsync(kvns_, keys, taskId, {}, mode);
         if (!status.ok()) { return status; }
 
         kv::TaskResult taskResult;
         status = client_->Wait(taskId, config_.queryTimeoutMs, taskResult);
+        if (config_.IsPyNds() && status.ok() && !taskResult.status.ok()) {
+            return taskResult.status;
+        }
         if (taskResult.queryResult.has_value()) {
             result = std::move(*taskResult.queryResult);
         } else if (status.ok()) {
@@ -952,7 +1031,8 @@ private:
 
         auto keys = BuildBlockKeys(blocks, num);
         kv::QueryResult queryResult;
-        auto status = Query(keys, queryResult);
+        const auto mode = config_.IsPyNds() ? kv::QueryMode::EXACT : kv::QueryMode::PREFIX;
+        auto status = Query(keys, queryResult, mode);
         if (status.code == AsuStatusCode::TIMEOUT) {
             RecordLookupTimeout();
             return result;
@@ -969,12 +1049,20 @@ private:
         return result;
     }
 
+    kv::CacheKey EncodeKey(const Detail::BlockId& block) const
+    {
+        if (!config_.IsPyNds()) { return MakeAsuKey(block); }
+        // Keep the entire engine digest until the 80-bit NDS encoding step.
+        return kv::CacheKey::FromString(
+            std::string(reinterpret_cast<const char*>(block.data()), block.size()));
+    }
+
     std::vector<kv::CacheKey> BuildBlockKeys(const Detail::BlockId* blocks, std::size_t num) const
     {
         std::vector<kv::CacheKey> keys;
         keys.reserve(num);
         for (std::size_t blockIndex = 0; blockIndex < num; ++blockIndex) {
-            keys.emplace_back(MakeAsuKey(blocks[blockIndex]));
+            keys.emplace_back(EncodeKey(blocks[blockIndex]));
         }
         return keys;
     }
@@ -992,14 +1080,15 @@ private:
                 return Status::InvalidParam("invalid tensor addr count({})", shard.addrs.size());
             }
             const auto tensorOffsets = BuildTensorOffsets(shard.index);
-            const auto key = MakeAsuKey(shard.owner);
+            const auto key = EncodeKey(shard.owner);
             for (std::size_t tensorIndex = 0; tensorIndex < shard.addrs.size(); ++tensorIndex) {
                 // HLA uses null columns for cache types not owned by this group.
                 // Keep the original column offsets when omitting those entries.
                 if (shard.addrs[tensorIndex] == nullptr) { continue; }
                 kv::KVBuffer entry;
                 entry.key = key;
-                entry.buffer.region.memoryType = kv::MemoryType::DEVICE;
+                entry.buffer.region.memoryType =
+                    config_.IsPyNds() ? kv::MemoryType::HOST : kv::MemoryType::DEVICE;
                 entry.buffer.region.addr =
                     reinterpret_cast<std::uint64_t>(shard.addrs[tensorIndex]);
                 entry.buffer.region.size = config_.tensorSizes[tensorIndex];
