@@ -237,56 +237,115 @@ def forward_batch_generation(batch, *args, **kwargs):
 
 ### 2.4 批次的 `_SavePlan` 与节点的 `_NodeAck`
 
-**类图 1　各层任务如何共享 `_SavePlan`？**
+**一个 _SavePlan 管一次 Forward 的逐层写入，一个 _NodeAck 汇总一个树节点的写入结果。** 两者通过 Future 关联。节点只需要拿到每批的 Future，不必保留整个计划。
 
-同一批的各层任务都指向一个 `_SavePlan`。例如 L0 和 L1 各有一个 `_LayerPut`，两者的 `plan` 指向同一对象，共用 `plan.completion`。
-
-```mermaid
-classDiagram
-    direction TB
-    class Linker["UcmLayerWiseLinker"] {
-        +新增 active_plan
-    }
-    class Work["_LayerPut"] {
-        +已有 layer_id
-        +调整 plan
-    }
-    class Plan["_SavePlan"] {
-        +已有 transfers
-        +已有 completion
-    }
-    Linker --> "0..1" Plan : active_plan
-    Work --> "1" Plan : work.plan
-```
-
-Forward 结束后，Linker 清空 `active_plan`。已入队的层任务仍通过 `work.plan` 访问原批次，下一批可以开始计算。
-
-**类图 2　一个节点要等哪些写入？**
-
-对已提交的逐层 PUT，`_NodeAck` 等待对应批次的 Future。若有尚未提交的块，还要等待补写的 PUT 完成。
+以 GLM-5.3 Flash 为例，假设同一个节点跨两批才触发卸载。第一批写了 K2、K3 两页的 DSA 数据，第二批写了 K4。节点还需要 K4 边界的 MAMBA 快照，两批都没提前写它。下面只看负责这些写入的一个 rank。
 
 ```mermaid
-classDiagram
-    direction TB
-    class Ack["_NodeAck"] {
-        +调整 dependencies
-        +新增 missing
-        +新增 to_submit
-    }
-    class Result["Future[bool]"] {
-        +已有 result()
-    }
-    class Pending["_PendingOffload"] {
-        +已有 tasks
-        +已有 result
-    }
-    Ack --> "0..*" Result : 已提交的逐层 PUT
-    Ack --> "0..1" Pending : 需要补写的 PUT
+flowchart LR
+    A["第一批 _SavePlan<br/>DSA · K2、K3"] -->|F1| N["一个 _NodeAck"]
+    B["第二批 _SavePlan<br/>DSA · K4"] -->|F2| N
+    C["节点补写<br/>MAMBA · K4"] -->|补写结果| N
+    N --> R["本 rank 的节点结果"]
 ```
 
-类图 2 的 `Future[bool]` 就是类图 1 的 `plan.completion`。一个节点跨两个 Chunk 时，可能要等两个 Future。同一批已提交多页时，只需等待一次该批的 Future。详见[第 4.3 节](#43-mamba-延迟入树与多-future)。
+#### 2.4.1 _SavePlan 记录这一批要写什么
 
-新版 `_NodeAck.to_submit` 暂存待提交的传输，提交后清空。`missing` 复用 UCM 的 `_PendingOffload` 跟踪本地 I/O。SGLang 同名对象记录节点 ID 和锁，仍由原生 `commit_completed_offloads()` 处理。
+看第一批刚创建的计划。为方便读图，只展示 L0、L1 两层。两个层任务都写 K2、K3，共用同一个计划和同一个 Future，记作 F1。
+
+```text
+① 写什么
+  coverage             {(DSA, K2), (DSA, K3)}   本批覆盖的块
+  transfers            [T]                      本 rank 的传输描述
+  indices_ready        E                        槽号复制完成的事件
+
+② 写到哪一步
+  prepared             None                     尚未生成逐层传输映射
+  remaining_layers     {0, 1}                   还缺 L0、L1 的通知
+  pending_layer_count  2                        还有两层没拿到写入结果
+
+③ 整批结果
+  forward_success      None                     Forward 尚未结束
+  failed               False                    还没有层写入失败
+  completion           F1                       本批共用的 Future
+```
+
+当 L0、L1 都已入队，但只有 L0 写完时，**待通知集合已空，待完成层数仍为 1**。此时 Forward 可以正常返回，Linker 就能[登记回执](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L137)。节点即使现在就来查，也能找到 F1，等 L1 写完即可。
+
+<details>
+<summary>展开 _SavePlan 的完整定义和更新规则</summary>
+
+```python
+@dataclass
+class _SavePlan:
+    transfers: list
+    remaining_layers: set[int]
+    coverage: set[tuple]
+    indices_ready: object
+    completion: Future = field(default_factory=Future)
+    prepared: dict | None = None
+    forward_success: bool | None = None
+    failed: bool = False
+    pending_layer_count: int = field(init=False)
+
+    def __post_init__(self):
+        self.pending_layer_count = len(self.remaining_layers)
+```
+
+- [创建计划](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L104)时，coverage 记录各 rank 共同识别的块，transfers 只保留本 rank 负责的传输。T 包含池名、块键和槽号，KV 数据仍在设备上。
+- 提交线程等索引事件 E 就绪后准备映射。每个层任务带有计划引用、层号和自己的数据就绪事件，后台按层号从 prepared 取出传输列表。
+- 层通知到达时，从 remaining_layers 移除层号。每层收齐结果后，pending_layer_count 减一。若结束提交时仍缺通知，扣除漏层数并将 forward_success 置为 False。
+- [本批结果](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L156)要等 Forward 结束且计数归零才能确定。Forward 正常返回、通知收齐且所有层都写入成功，Future 才返回 True。
+
+</details>
+
+#### 2.4.2 _NodeAck 记录这个节点还要等什么
+
+**为什么 K4 的 DSA 已经写了，还要补写 MAMBA？** 本例中 SGLang 推迟了 MAMBA checkpoint。创建第二批计划时，K4 的快照还不能提前保存，所以 F2 只覆盖 K4 的 DSA 数据。
+
+节点卸载时，[Linker 按缓存组和块键查回执](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L185)。三页 DSA 都有回执，只有 K4 的 MAMBA 快照缺回执。于是这个节点要**等两个批次，补写一份快照**。
+
+```text
+① 等哪些批次
+  dependencies    (F1, F2)
+                  F1 覆盖 K2、K3 的 DSA，两页只等一次
+                  F2 覆盖 K4 的 DSA
+
+② 还要补写什么
+  to_submit       待提交列表，只有一项
+                  把 K4 边界的 MAMBA 快照写入 ASU
+
+③ 如何跟踪这次补写
+  missing         一个 _PendingOffload 对象
+                  记录快照的就绪事件、写入句柄和最终结果
+```
+
+后台等快照就绪就可以提交补写，无需等 F1、F2 完成。提交后，后台将 to_submit 置为 None，避免重复提交，随后通过 missing 检查写入结果。
+
+如果第二批已经把这份快照纳入计划，MAMBA 和 DSA 就会共用 F2。此时仍只等 F1、F2，**无需补写**。
+
+<details>
+<summary>展开 _NodeAck 的完整定义和补写规则</summary>
+
+```python
+@dataclass(slots=True)
+class _NodeAck:
+    dependencies: tuple
+    missing: _PendingOffload | None
+    to_submit: list[tuple[list[_PoolBundle] | None, list[PoolTransfer]]] | None = None
+```
+
+- dependencies 保存 Future 引用。即使第一批的计划已释放，节点仍能读取 F1 的结果。
+- to_submit 列表中的每一项都是 `(bundles, selected)`。本例中，bundles 只含 MAMBA 组，selected 是本 rank 从 K4 的快照槽读取数据所需的传输列表。
+- 本 rank 无需补写时，to_submit 和 missing 都为 None。如果整个节点都查不到回执，Linker 将整节点卸载交给父类处理。
+
+</details>
+
+#### 2.4.3 这个节点什么时候能确认成功？
+
+假设 F1 已成功，快照也补写成功，但 F2 仍在写。**节点还得等 F2。** 如果 F2 最终失败，节点的本地结果也失败，不会把 K4 的 DSA 数据当成缺项再写一次。
+
+[后台线程](../../../ucm/integration/sglang/ucm_layerwise_linker.py#L333)等依赖全部完成、补写句柄全部收齐后，按节点入队顺序交付结果。本例中只有 F1、F2 和快照补写三者都成功，本 rank 才报告成功。SGLang 汇总各 rank 的结果后再更新树状态并解锁，见[第 4.2 节](#42-save-回收复用原生首轮归约)。
 
 ## 3. 从 Prefill 到后台 PUT
 
