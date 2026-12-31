@@ -215,7 +215,6 @@ Status ResolveNamespace(const Detail::Dictionary& inConfig, const std::string& u
 
 std::mutex sharedClientMu;
 std::weak_ptr<kv::KvClient> sharedClient;
-std::weak_ptr<kv::KvClient> sharedPyNdsClient;
 
 }  // namespace
 
@@ -485,8 +484,7 @@ private:
             if (status.Failure()) { return status; }
         }
         std::lock_guard<std::mutex> lock(sharedClientMu);
-        auto& shared = pynds ? sharedPyNdsClient : sharedClient;
-        if (auto existing = shared.lock()) {
+        if (auto existing = sharedClient.lock()) {
             // Init on a configured PyNDS client only checks the process-wide settings.
             if (pynds) {
                 auto status = existing->Init(options);
@@ -515,7 +513,7 @@ private:
             LogAsuStatus("shutdown client", client->Shutdown());
             delete client;
         });
-        shared = client;
+        sharedClient = client;
         return Status::OK();
     }
 

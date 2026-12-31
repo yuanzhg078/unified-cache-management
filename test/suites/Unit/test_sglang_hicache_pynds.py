@@ -203,7 +203,7 @@ def test_pynds_staggers_once_per_rank(attach, init_delays, rank):
     store.on_host_pools_registered()
     store.on_host_pools_registered()
     assert len(stores) == 2
-    assert init_delays == ([rank * 0.5] if rank else [])
+    assert init_delays == ([rank * 1.5] if rank else [])
 
 
 def test_glm53_kv_and_indexer(attach, caplog):

@@ -450,7 +450,7 @@ class SglangUcmConnector:
         plans = self.pynds.prepare(self.registered_pools)
         # Stagger RDMA setup once per TP rank before the first store calls initMulti.
         if self.tp_rank > 0:
-            time.sleep(self.tp_rank * 0.5)
+            time.sleep(self.tp_rank * 1.5)
         try:
             for pool, configs in plans.items():
                 sizes = [cfg["tensor_size"] for cfg in configs]

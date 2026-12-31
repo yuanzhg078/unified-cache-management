@@ -18,7 +18,7 @@ flowchart TD
     W --> S["libndsclient.so → NDS"]
 ```
 
-[ASUStore](ucm/store/asu/cc/asu_store.cc) 通过 `AcquireClient()` 统一管理客户端。原生 ASU 和 PyNDS 分别通过 `weak_ptr` 查找可复用的客户端。同一进程内使用相同后端的多个 Store 共用一个客户端，每个 Store 保留自己的 NSID。最后一个 Store 释放后，ASUStore 调用 `Shutdown()` 并销毁对应客户端。
+[ASUStore](ucm/store/asu/cc/asu_store.cc) 通过 `AcquireClient()` 管理进程内共享的客户端。第一个 Store 按 `asu_client_backend` 创建客户端，后续 Store 通过 `sharedClient.lock()` 复用该客户端，各自保留自己的 NSID。同一进程中同时使用的 Store 必须选择同一种后端。最后一个 Store 释放后，ASUStore 调用 `Shutdown()` 并销毁客户端。
 
 首次使用 PyNDS 时，ASUStore 加载同目录的 `libucm_pynds.so`，调用 `CreatePyNdsKvClient()` 创建客户端。客户端销毁时会停止工作线程。NDS SDK 重连仍会访问原始内存，因此进程内保留一份槽位配置、注册表和已注册的内存。只有页面小于槽位时才分配补零缓冲区。重新挂载相同配置和内存时，新客户端复用 SDK 注册，无需再次调用 `initMulti()`。修改 `nds_wrapper.conf` 后需重启 Worker。
 
@@ -42,6 +42,7 @@ sequenceDiagram
     end
     H->>U: on_host_pools_registered()
     U->>C: 汇总主机地址、页长和 NSID
+    C->>C: 首次建链前等待 tp_rank × 1.5 秒
     loop 每个物理组件
         C->>A: 经 UcmPipelineStore 创建 Store，传入完整 MR 表
         A->>P: Init + RegisterRegions
