@@ -41,6 +41,8 @@ using Key = std::tuple<std::uint32_t, std::uint64_t, std::uint16_t>;
 std::map<Key, std::vector<std::uint8_t>> objects;
 alignas(4096) std::array<std::uint8_t, 8192> host;
 int registrations = 0;
+int prefixCalls = 0;
+int bitmapCalls = 0;
 bool failQuery = false;
 bool failIo = false;
 
@@ -87,9 +89,19 @@ int32_t initMulti(std::vector<void*> addrs, std::vector<uint64_t> sizes, const c
                : -1;
 }
 
+int32_t isExists(std::vector<uint64_t> low, std::vector<uint16_t> high, uint32_t nsid)
+{
+    ++prefixCalls;
+    if (failQuery) { return -1; }
+    std::size_t i = 0;
+    while (i < low.size() && objects.count({nsid, low[i], high[i]})) { ++i; }
+    return static_cast<int32_t>(i);
+}
+
 int32_t isExistsBitmap(std::vector<uint64_t> low, std::vector<uint16_t> high, uint32_t nsid,
                        std::vector<uint8_t>& hits)
 {
+    ++bitmapCalls;
     if (failQuery) { return -1; }
     for (std::size_t i = 0; i < low.size(); ++i) {
         hits.push_back(objects.count({nsid, low[i], high[i]}));
@@ -157,13 +169,18 @@ int main()
     const std::vector<kv::CacheKey> keys{Digest('a'), Digest('c'), Digest('b')};
     Require(client.QueryAsync("1", keys, id).ok(), "prefix");
     auto query = Finish(id).queryResult.value();
-    Require(query.matchedKeyCount == 1, "prefix length");
+    Require(prefixCalls == 1 && bitmapCalls == 0, "prefix must use isExists");
+    Require(query.matchedKeyCount == 1 && query.exists == std::vector<uint8_t>{1, 0, 0},
+            "prefix stops at first miss");
     Require(client.QueryAsync("1", keys, id, {}, kv::QueryMode::EXACT).ok(), "bitmap");
     query = Finish(id).queryResult.value();
+    Require(prefixCalls == 1 && bitmapCalls == 1, "exact must use isExistsBitmap");
     Require(query.matchedKeyCount == 2 && query.exists == std::vector<uint8_t>{1, 0, 1},
             "sparse bitmap");
     failQuery = true;
     Require(client.QueryAsync("1", keys, id).ok() && !Finish(id).status.ok(), "query error");
+    Require(client.QueryAsync("1", keys, id, {}, kv::QueryMode::EXACT).ok() &&
+                !Finish(id).status.ok(), "bitmap error");
     failQuery = false;
 
     const auto shortPage = Page('a', 2596, 1500);

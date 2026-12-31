@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import re
+import time
 from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -447,6 +448,9 @@ class SglangUcmConnector:
         if self.pynds is None or self.pynds.finalized:
             return
         plans = self.pynds.prepare(self.registered_pools)
+        # Stagger RDMA setup once per TP rank before the first store calls initMulti.
+        if self.tp_rank > 0:
+            time.sleep(self.tp_rank * 0.5)
         try:
             for pool, configs in plans.items():
                 sizes = [cfg["tensor_size"] for cfg in configs]
@@ -741,6 +745,23 @@ class SglangUcmConnector:
 
         return [True] * len(keys)
 
+    def log_pynds_lookup(self, extra_info, pages, kv_pages, final_pages, details):
+        metadata = getattr(extra_info, "extra_info", None) or {}
+        if self._is_logical_anchor():
+            kv = "kv=logical"
+        elif self.is_mla and self.tp_rank != 0:
+            kv = "kv=skipped(replica)"
+        else:
+            kv = f"kv:prefix={kv_pages}/{pages}"
+        logger.info(
+            "[PyNDS lookup] request_id=%s tp_rank=%d pages=%d %s local_restorable_pages=%d",
+            metadata.get("request_id", "-"),
+            self.tp_rank,
+            pages,
+            " ".join([kv, *details]),
+            final_pages,
+        )
+
     def batch_exists_v2(self, keys, pool_transfers=None, extra_info=None):
         from sglang.srt.mem_cache.hicache_storage import (
             PoolHitPolicy,
@@ -754,6 +775,9 @@ class SglangUcmConnector:
             if getattr(self.mem_pool_host, "kv_buffer", None) is None
             else self.batch_exists(keys, extra_info)
         )
+        details = None
+        if self.pynds is not None and logger.isEnabledFor(logging.INFO):
+            details = []
         hit_counts = {"kv": kv_pages} if kv_pages else {}
         # Retain every valid stop point: a trailing state window can make a
         # shorter prefix restorable even when a longer one is not.
@@ -761,6 +785,9 @@ class SglangUcmConnector:
 
         for transfer in pool_transfers or []:
             if not restorable:
+                if details is not None:
+                    details.append(f"{self._pool_value(transfer.name)}=skipped")
+                    continue
                 break
             try:
                 components = self.pool_components.get(transfer.name)
@@ -774,6 +801,10 @@ class SglangUcmConnector:
                         for key in keys[:kv_pages]
                     ]
                     boundary = store.lookup_on_prefix(encoded) + 1
+                    if details is not None:
+                        details.append(
+                            f"{self._pool_value(transfer.name)}:prefix={boundary}/{len(encoded)}"
+                        )
                     pool_restorable = list(range(1, boundary + 1))
                 elif transfer.hit_policy == PoolHitPolicy.TRAILING_PAGES:
                     # Trailing pools are sparse: an object marks a candidate
@@ -797,6 +828,11 @@ class SglangUcmConnector:
                         pool_restorable.append(prefix_len)
                         if boundary == 0:
                             boundary = prefix_len
+                    if details is not None:
+                        details.append(
+                            f"{self._pool_value(transfer.name)}:bitmap={sum(page_exists)}/{len(encoded)}"
+                            f",window={trailing},last_valid_end={boundary}"
+                        )
                 else:
                     raise ValueError(
                         f"Unsupported pool hit policy: {transfer.hit_policy}"
@@ -819,6 +855,8 @@ class SglangUcmConnector:
             allowed = set(pool_restorable)
             restorable = [value for value in restorable if value in allowed]
         final_pages = restorable[-1] if restorable else 0
+        if details is not None:
+            self.log_pynds_lookup(extra_info, len(keys), kv_pages, final_pages, details)
         return PoolTransferResult(final_pages, hit_counts, restorable)
 
     def close(self) -> None:

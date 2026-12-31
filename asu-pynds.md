@@ -105,8 +105,13 @@ sequenceDiagram
     H->>C: batch_exists_v2(页哈希, 各池命中策略)
     C->>A: lookup_on_prefix 或 lookup
     A->>P: QueryAsync
-    P->>N: isExistsBitmap
-    N-->>P: 逐页命中位图
+    alt 连续前缀
+        P->>N: isExists
+        N-->>P: 连续命中页数
+    else 逐页查询（SWA）
+        P->>N: isExistsBitmap
+        N-->>P: 逐页命中位图
+    end
     P-->>A: 查询结果
     A-->>C: 连续前缀边界或逐页命中结果
     C-->>H: 各池共同可恢复的前缀
@@ -133,7 +138,12 @@ sequenceDiagram
 
 SGLang 根据 Token、前序哈希和页大小生成逻辑页哈希，调用 `batch_exists_v2`。GLM 先用主池的连续命中长度限定查询范围。DeepSeek 的逻辑主池不存数据，全部候选页都要交由附属池判断。
 
-连接器按池生成 Key，经 `ASUStore → QueryAsync → NDS::isExistsBitmap` 获取命中位图。查询线程与数据线程分开运行。连接器按 SGLang 传入的命中策略计算各池允许的前缀终点，再取交集。
+连接器按池生成 Key，经 `ASUStore → QueryAsync` 提交查询。PyNDS 客户端按查询模式选择接口，查询线程与数据线程分开运行。
+
+- DeepSeek 的 C1、C2 及各自的 Indexer，以及 GLM-5.3 的 KV 和独立 Indexer，使用 `lookup_on_prefix()`。客户端调用 `NDS::isExists()` 获取从第一页开始连续命中的页数。
+- DeepSeek 的 SWA 使用 `lookup()`。客户端调用 `NDS::isExistsBitmap()` 获取逐页命中位图，连接器据此判断每个候选终点的滑动窗口是否完整。
+
+连接器对各池允许的前缀终点取交集。
 
 假设请求有三页，SWA 只要求恢复终点处最后一页，其他必需池的命中结果如下。
 

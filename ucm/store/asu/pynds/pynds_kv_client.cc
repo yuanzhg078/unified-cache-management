@@ -76,25 +76,31 @@ Status Lookup(const Slot& slot, Keys& keys, QueryMode mode, TaskResult& result)
 {
     const auto count = keys.low.size();
     kv::QueryResult query;
-    const auto rc = NDS::isExistsBitmap(std::move(keys.low), std::move(keys.high), slot.nsid,
-                                        query.exists);
-    if (rc || query.exists.size() != count) {
-        return Status::Error(StatusCode::IO_ERROR, "PyNDS bitmap lookup failed");
-    }
-    const auto& hits = query.exists;
-    if (mode == QueryMode::EXACT) {
-        query.matchedKeyCount = std::count(hits.begin(), hits.end(), 1);
-    } else if (mode == QueryMode::REVERSED) {
-        query.matchedKeyCount = std::find(hits.rbegin(), hits.rend(), 0) - hits.rbegin();
+    if (mode == QueryMode::PREFIX) {
+        const auto matched = NDS::isExists(std::move(keys.low), std::move(keys.high), slot.nsid);
+        if (matched < 0 || static_cast<std::size_t>(matched) > count) {
+            return Status::Error(StatusCode::IO_ERROR, "PyNDS prefix lookup failed");
+        }
+        query.matchedKeyCount = matched;
+        query.exists.resize(count, 0);
+        std::fill_n(query.exists.begin(), matched, 1);
     } else {
-        query.matchedKeyCount = std::find(hits.begin(), hits.end(), 0) - hits.begin();
+        const auto rc = NDS::isExistsBitmap(std::move(keys.low), std::move(keys.high), slot.nsid,
+                                            query.exists);
+        if (rc || query.exists.size() != count) {
+            return Status::Error(StatusCode::IO_ERROR, "PyNDS bitmap lookup failed");
+        }
+        const auto& hits = query.exists;
+        query.matchedKeyCount = mode == QueryMode::EXACT
+                                    ? std::count(hits.begin(), hits.end(), 1)
+                                    : std::find(hits.rbegin(), hits.rend(), 0) - hits.rbegin();
     }
     query.valueSizes.assign(count, slot.page);
     result.queryResult = std::move(query);
     return Status::OK();
 }
 
-// A single data worker owns the padding slot. Keep bitmap queries on a
+// A single data worker owns the padding slot. Keep queries on a
 // separate lane so a large backup cannot block prefix discovery.
 class PyNdsKvClient final : public kv::KvClient {
 public:

@@ -72,7 +72,12 @@ class Store:
 
 
 @pytest.fixture
-def attach(monkeypatch):
+def init_delays():
+    return []
+
+
+@pytest.fixture
+def attach(monkeypatch, init_delays):
     torch = SimpleNamespace(arange=lambda n, dtype: list(range(n)), int64=int)
     pynds = load_source(
         "ucm/integration/sglang/pynds.py", torch=torch, pairwise=pairwise
@@ -88,6 +93,7 @@ def attach(monkeypatch):
         "ucm/integration/sglang/ucm_connector.py",
         definitions={"UnifiedCacheStoreConfig", "SglangUcmConnector"},
         logger=pynds.logger,
+        time=SimpleNamespace(sleep=init_delays.append),
         torch=torch,
         ExitStack=ExitStack,
         ContextVar=ContextVar,
@@ -119,10 +125,10 @@ def attach(monkeypatch):
         shutdown_metrics_logger=lambda logger: None,
     )
 
-    def make(model, anchor, routes):
+    def make(model, anchor, routes, tp_rank=0):
         config = SimpleNamespace(
             is_mla_model=True,
-            tp_rank=0,
+            tp_rank=tp_rank,
             tp_size=8,
             model_name=model,
             extra_config={
@@ -153,7 +159,8 @@ def transfer(name, keys, start=0, span=4, policy="all"):
     )
 
 
-def test_deepseek_v41_logical_anchor_and_sparse_swa(attach):
+def test_deepseek_v41_logical_anchor_and_sparse_swa(attach, caplog):
+    caplog.set_level("INFO")
     store, stores = attach(
         "DeepSeek-V4.1-Flash", HostPool(), {"swa": 1, "deepseek_v4_c4": 2}
     )
@@ -180,11 +187,27 @@ def test_deepseek_v41_logical_anchor_and_sparse_swa(attach):
     assert set(stores[0].pages).isdisjoint(stores[1].pages)
     tail = transfer("swa", ["window"], policy="tail")
     assert store.batch_exists_v2(keys, [compressed, tail]) == (3, [1, 3])
+    assert "kv=logical deepseek_v4_c4:prefix=3/3" in caplog.text
+    assert "swa:bitmap=2/3,window=1,last_valid_end=3" in caplog.text
+    assert "local_restorable_pages=3" in caplog.text
     with pytest.raises(ValueError, match="after initMulti"):
         store.register_mem_host_pool_v2(HostPool((131072, 128)), "draft")
 
 
-def test_glm53_kv_and_indexer(attach):
+@pytest.mark.parametrize("rank", range(8))
+def test_pynds_staggers_once_per_rank(attach, init_delays, rank):
+    store, stores = attach(
+        "GLM-5.3", HostPool((4096, 1024)), {"kv": 1, "indexer": 2}, tp_rank=rank
+    )
+    store.register_mem_host_pool_v2(HostPool((65536, 2048)), "indexer")
+    store.on_host_pools_registered()
+    store.on_host_pools_registered()
+    assert len(stores) == 2
+    assert init_delays == ([rank * 0.5] if rank else [])
+
+
+def test_glm53_kv_and_indexer(attach, caplog):
+    caplog.set_level("INFO")
     store, stores = attach("GLM-5.3", HostPool((4096, 4096)), {"kv": 1, "indexer": 2})
     indexer = HostPool((131072, 1500))
     indexer.storage_page_span = 8
@@ -204,11 +227,18 @@ def test_glm53_kv_and_indexer(attach):
     assert encode("a_GLM-5.3") in stores[0].pages
     assert encode("a_GLM-5.3__pool_indexer__component_0") in stores[1].pages
     assert list(stores[1].pages.values()) == [[131072 + 1500]]
-    assert store.batch_exists_v2(keys, [side]) == (1, [1])
+    info = SimpleNamespace(extra_info={"request_id": "glm-test"})
+    assert store.batch_exists_v2(keys, [side], info) == (1, [1])
+    assert "request_id=glm-test tp_rank=0 pages=2" in caplog.text
+    assert "kv:prefix=2/2 indexer:prefix=1/2 local_restorable_pages=1" in caplog.text
     assert store.batch_get_v2([side]) == {"indexer": [True]}
+    stores[0].pages.clear()
+    assert store.batch_exists_v2(keys, [side]) == (0, [])
+    assert "kv:prefix=0/2 indexer=skipped local_restorable_pages=0" in caplog.text
 
 
-def test_split_anchor_needs_all_components(attach):
+def test_split_anchor_needs_all_components(attach, caplog):
+    caplog.set_level("INFO")
     pool = HostPool((4096, 1024), (65536, 256))
     pool.layout = "page_first_kv_split"
     store, stores = attach("GLM-5.3", pool, {"kv.0": 1, "kv.1": 2})
@@ -217,6 +247,7 @@ def test_split_anchor_needs_all_components(attach):
     assert list(stores[0].pages.values()) == [[4096]]
     assert list(stores[1].pages.values()) == [[65536]]
     assert store.batch_exists(["a"]) == 1
+    assert "kv:prefix=1/1 local_restorable_pages=1" in caplog.text
     stores[1].pages.clear()
     assert store.batch_exists(["a"]) == 0
 

@@ -615,6 +615,10 @@ private:
 
     void RecordLookupTimeout() const
     {
+        if (config_.IsPyNds()) {
+            UC_WARN("[PyNDS lookup] timeout nsid={} timeout_ms={} treated as miss", kvns_,
+                    config_.queryTimeoutMs);
+        }
         if (config_.enableMetrics) {
             Metrics::UpdateStats(NAME_TO_METRIC_ID("asu_lookup_timeout_fallback_total"), 1.0);
         }

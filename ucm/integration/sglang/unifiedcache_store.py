@@ -246,7 +246,11 @@ class UnifiedCacheStore(HiCacheStorage):
     def batch_exists(
         self, keys: List[str], extra_info: Optional[HiCacheStorageExtraInfo] = None
     ) -> int:
-        return self._ensure_initialized().batch_exists(keys, extra_info)
+        connector = self._ensure_initialized()
+        hits = connector.batch_exists(keys, extra_info)
+        if getattr(connector, "pynds", None) is not None:
+            connector.log_pynds_lookup(extra_info, len(keys), hits, hits, [])
+        return hits
 
     def clear(self) -> bool:
         logger.warning("UnifiedCacheStore does not implement clear(); skipping.")
