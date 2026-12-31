@@ -29,12 +29,13 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include "kv_client.h"
 #include "nds_interface.h"
 
-extern "C" kv::KvClient* GetPyNdsKvClient();
+extern "C" kv::KvClient* CreatePyNdsKvClient();
 
 namespace {
 using Key = std::tuple<std::uint32_t, std::uint64_t, std::uint16_t>;
@@ -68,12 +69,6 @@ kv::KVBuffer Page(char high, std::size_t offset, std::size_t bytes)
     return entry;
 }
 
-kv::TaskResult Finish(kv::TaskId id)
-{
-    kv::TaskResult result;
-    Require(GetPyNdsKvClient()->Wait(id, 5000, result).ok(), "wait");
-    return result;
-}
 }  // namespace
 
 namespace NDS {
@@ -135,7 +130,13 @@ int32_t batchGet(std::vector<uint64_t> low, std::vector<uint16_t> high, std::vec
 
 int main()
 {
-    auto& client = *GetPyNdsKvClient();
+    std::unique_ptr<kv::KvClient> owner(CreatePyNdsKvClient());
+    auto& client = *owner;
+    auto Finish = [&client](kv::TaskId id) {
+        kv::TaskResult result;
+        Require(client.Wait(id, 5000, result).ok(), "wait");
+        return result;
+    };
     kv::KvClientConfig config;
     config.attrs = {{"config_path", "mock/nds_config.conf"}, {"agent_path", "agent.conf"}};
     config.namespaceValueSizes = {{"1", 4096}, {"2", 1500}};
@@ -154,6 +155,9 @@ int main()
     Require(client.Init(config).ok() && client.RegisterRegions(regions, handles).ok() &&
                 handles.size() == 2 && registrations == 1,
             "expected one initMulti across both stores");
+    auto changed = config;
+    changed.namespaceValueSizes["2"] = 1400;
+    Require(!client.Init(changed).ok(), "changed namespace geometry accepted on reuse");
     regions.pop_back();
     Require(!client.RegisterRegions(regions, handles).ok(), "changed MR accepted");
 
@@ -213,6 +217,20 @@ int main()
     Require(client.Check(id) && client.Wait(id, 0, results[0]).code == kv::StatusCode::TASK_NOT_FOUND,
             "task consumed twice");
     Require(client.Shutdown().ok(), "shutdown");
+    owner.reset();
+
+    std::unique_ptr<kv::KvClient> next(CreatePyNdsKvClient());
+    Require(!next->Init(changed).ok(), "changed page size accepted on reattach");
+    Require(next->Init(config).ok(), "new client");
+    Require(!next->RegisterRegions(regions, handles).ok(), "changed MR accepted on reattach");
+    regions.push_back(Page('b', 4096, 4096).buffer.region);
+    Require(next->RegisterRegions(regions, handles).ok() && registrations == 1,
+            "reattach must reuse the SDK registration");
+    host.fill(0);
+    kv::TaskResult result;
+    Require(next->LoadAsync("2", {shortPage}, id).ok() && next->Wait(id, 5000, result).ok() &&
+                result.status.ok() && host[2596] == 9 && host[4095] == 9,
+            "padded read after reattach");
     std::cout << "PyNDS client roundtrip passed\n";
     return 0;
 }

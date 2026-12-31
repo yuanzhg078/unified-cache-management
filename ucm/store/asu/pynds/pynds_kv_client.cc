@@ -29,6 +29,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include "kv_client.h"
 #include "nds_interface.h"
@@ -100,63 +101,60 @@ Status Lookup(const Slot& slot, Keys& keys, QueryMode mode, TaskResult& result)
     return Status::OK();
 }
 
-// A single data worker owns the padding slot. Keep queries on a
-// separate lane so a large backup cannot block prefix discovery.
-class PyNdsKvClient final : public kv::KvClient {
-public:
-    ~PyNdsKvClient() override { Shutdown(); }
+// The SDK has no unregister API and rereads the original MRs on reconnect.
+// Keep only the registration and its padding buffer independent of client lifetimes.
+struct NdsRegistration {
+    std::mutex mu;
+    bool attempted{false};
+    std::unordered_map<std::string, std::string> attrs;
+    SlotLayout layout;
+    std::vector<RegisteredMemory> handles;
+    std::vector<std::uint8_t> scratch;
+    std::uint8_t* padded{nullptr};
 
-    Status Init(const kv::KvClientConfig& config) override
+    Status Configure(const kv::KvClientConfig& config)
     {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (stopping_) { return Invalid("PyNDS is shut down"); }
-        if (configured_) {
-            if (config.attrs != config_.attrs ||
-                config.namespaceValueSizes != config_.namespaceValueSizes ||
-                config.defaultWaitTimeoutMs != config_.defaultWaitTimeoutMs ||
-                config.maxInflightTasks != config_.maxInflightTasks) {
-                return Invalid("Incompatible process-wide PyNDS configuration");
-            }
+        if (layout.slots.empty()) {
+            const auto path = config.attrs.find("config_path");
+            if (path == config.attrs.end()) { return Invalid("Missing pynds_config_path"); }
+            SlotLayout parsed;
+            auto status = parsed.Load(path->second, config);
+            if (!status.ok()) { return status; }
+            attrs = config.attrs;
+            layout = std::move(parsed);
             return Status::OK();
         }
-        const auto path = config.attrs.find("config_path");
-        if (path == config.attrs.end() || !config.maxInflightTasks) {
-            return Invalid("Missing pynds_config_path or invalid inflight limit");
+        if (attrs != config.attrs || layout.slots.size() != config.namespaceValueSizes.size()) {
+            return Invalid("Incompatible process-wide PyNDS configuration");
         }
-        SlotLayout layout;
-        auto status = layout.Load(path->second, config);
-        if (!status.ok()) { return status; }
-        config_ = config;
-        layout_ = std::move(layout);
-        configured_ = true;
+        for (const auto& [ns, slot] : layout.slots) {
+            const auto it = config.namespaceValueSizes.find(ns);
+            if (it == config.namespaceValueSizes.end() || it->second != slot.page) {
+                return Invalid("Incompatible PyNDS page size for namespace " + ns);
+            }
+        }
         return Status::OK();
     }
 
-    Status RegisterRegions(const std::vector<MemoryRegion>& regions,
-                           std::vector<RegisteredMemory>& registered) override
+    Status Register(const std::vector<MemoryRegion>& regions)
     {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (!configured_ || stopping_ || regions.empty()) {
-            return Invalid("PyNDS requires a configured client and host regions");
-        }
-        if (attempted_) {
-            if (!ready_ || regions.size() != regions_.size()) {
+        if (attempted) {
+            if (regions.size() != handles.size()) {
                 return Invalid("PyNDS cannot reinitialize, restart worker");
             }
             for (std::size_t i = 0; i < regions.size(); ++i) {
-                const auto& r = regions_[i].region;
+                const auto& r = handles[i].region;
                 if (regions[i].addr != r.addr || regions[i].size != r.size ||
                     regions[i].memoryType != r.memoryType) {
                     return Invalid("PyNDS host regions changed, restart worker");
                 }
             }
-            registered = regions_;
             return Status::OK();
         }
 
         std::vector<void*> addrs;
         std::vector<std::uint64_t> lengths;
-        std::vector<RegisteredMemory> handles;
+        std::vector<RegisteredMemory> registered;
         std::uint64_t end = 0;
         for (const auto& r : regions) {
             if (r.memoryType != kv::MemoryType::HOST || !r.addr || r.addr % 4096 || !r.size ||
@@ -166,25 +164,69 @@ public:
             end = r.addr + r.size;
             addrs.push_back(reinterpret_cast<void*>(r.addr));
             lengths.push_back(r.size);
-            handles.push_back({r, handles.size() + 1, 0});
+            registered.push_back({r, registered.size() + 1, 0});
         }
-        if (layout_.scratchBytes) {
-            scratch_.resize(layout_.scratchBytes + 4095);
-            void* ptr = scratch_.data();
-            auto space = scratch_.size();
-            padded_ = static_cast<std::uint8_t*>(std::align(4096, layout_.scratchBytes, ptr, space));
-            addrs.push_back(padded_);
-            lengths.push_back(layout_.scratchBytes);
+        const auto scratchBytes = layout.scratchBytes;
+        if (scratchBytes) {
+            scratch.resize(scratchBytes + 4095);
+            void* ptr = scratch.data();
+            auto space = scratch.size();
+            padded = static_cast<std::uint8_t*>(std::align(4096, scratchBytes, ptr, space));
+            addrs.push_back(padded);
+            lengths.push_back(scratchBytes);
         }
-        const auto agent = config_.attrs.find("agent_path");
-        const auto* agentPath = agent == config_.attrs.end() ? nullptr : agent->second.c_str();
-        attempted_ = true;
-        if (NDS::initMulti(std::move(addrs), std::move(lengths),
-                           config_.attrs.at("config_path").c_str(), agentPath) != 0) {
+        const auto agent = attrs.find("agent_path");
+        const auto* agentPath = agent == attrs.end() ? nullptr : agent->second.c_str();
+        attempted = true;
+        if (NDS::initMulti(std::move(addrs), std::move(lengths), attrs.at("config_path").c_str(),
+                           agentPath) != 0) {
             return Status::Error(StatusCode::IO_ERROR, "NDS::initMulti failed, restart worker");
         }
-        regions_ = std::move(handles);
-        registered = regions_;
+        handles = std::move(registered);
+        return Status::OK();
+    }
+};
+
+NdsRegistration registration;
+
+// Keep queries on a separate lane so a large backup cannot block prefix discovery.
+class PyNdsKvClient final : public kv::KvClient {
+public:
+    ~PyNdsKvClient() override
+    {
+        if (queryWorker_.joinable() || dataWorker_.joinable()) { Shutdown(); }
+    }
+
+    Status Init(const kv::KvClientConfig& config) override
+    {
+        std::scoped_lock lock(mu_, registration.mu);
+        if (stopping_) { return Invalid("PyNDS is shut down"); }
+        if (!config.maxInflightTasks) { return Invalid("Invalid PyNDS inflight limit"); }
+        auto status = registration.Configure(config);
+        if (!status.ok()) { return status; }
+        if (maxInflight_) {
+            if (config.defaultWaitTimeoutMs != waitTimeoutMs_ ||
+                config.maxInflightTasks != maxInflight_) {
+                return Invalid("Incompatible PyNDS client settings");
+            }
+            return Status::OK();
+        }
+        maxInflight_ = config.maxInflightTasks;
+        waitTimeoutMs_ = config.defaultWaitTimeoutMs;
+        return Status::OK();
+    }
+
+    Status RegisterRegions(const std::vector<MemoryRegion>& regions,
+                           std::vector<RegisteredMemory>& registered) override
+    {
+        std::scoped_lock lock(mu_, registration.mu);
+        if (!maxInflight_ || stopping_ || regions.empty()) {
+            return Invalid("PyNDS requires a configured client and host regions");
+        }
+        auto status = registration.Register(regions);
+        if (!status.ok()) { return status; }
+        registered = registration.handles;
+        if (ready_) { return Status::OK(); }
         try {
             queryWorker_ = std::thread([this] { Run(queries_); });
             dataWorker_ = std::thread([this] { Run(data_); });
@@ -242,7 +284,7 @@ public:
             task = std::move(it->second);
             tasks_.erase(it);
         }
-        const auto ms = std::chrono::milliseconds(timeout ? timeout : config_.defaultWaitTimeoutMs);
+        const auto ms = std::chrono::milliseconds(timeout ? timeout : waitTimeoutMs_);
         if (task.result.wait_for(ms) != std::future_status::ready) {
             // Only queries own all their inputs. A timed-out DMA must stop
             // touching SGLang pages before the caller is allowed to reuse them.
@@ -326,10 +368,11 @@ private:
         if (!ready_ || stopping_) {
             return Status::Error(StatusCode::NOT_INITIALIZED, "PyNDS is not ready");
         }
-        auto it = layout_.slots.find(ns);
-        if (it == layout_.slots.end()) { return Invalid("Unknown PyNDS namespace"); }
+        const auto& slots = registration.layout.slots;
+        auto it = slots.find(ns);
+        if (it == slots.end()) { return Invalid("Unknown PyNDS namespace"); }
         auto& queue = query ? queries_ : data_;
-        if (tasks_.size() >= config_.maxInflightTasks || queue.size() >= config_.maxInflightTasks) {
+        if (tasks_.size() >= maxInflight_ || queue.size() >= maxInflight_) {
             return Status::Error(StatusCode::RESOURCE_BUSY, "PyNDS queue full");
         }
         Job job([slot = it->second, context, op = std::move(op)]() mutable {
@@ -369,11 +412,12 @@ private:
         for (const auto& entry : entries) {
             const auto handle = entry.buffer.handle;
             const auto& r = entry.buffer.region;
-            if (!handle || handle > regions_.size() || r.memoryType != kv::MemoryType::HOST ||
-                entry.offset || r.size != slot.page || !keys.Append(entry.key)) {
+            if (!handle || handle > registration.handles.size() ||
+                r.memoryType != kv::MemoryType::HOST || entry.offset || r.size != slot.page ||
+                !keys.Append(entry.key)) {
                 return Invalid("Invalid PyNDS key, handle or page geometry");
             }
-            const auto& mr = regions_[handle - 1].region;
+            const auto& mr = registration.handles[handle - 1].region;
             if (r.addr < mr.addr || r.size > mr.size || r.addr - mr.addr > mr.size - r.size) {
                 return Invalid("PyNDS page outside registered memory");
             }
@@ -390,29 +434,26 @@ private:
                                std::vector<std::uint32_t>(count, slot.nsid));
             return rc == 0 ? Status::OK() : failure;
         }
-        // Never lend adjacent host pages to the wrapper's automatic padding.
+        // A new client can attach while the last client's worker is still draining.
+        std::lock_guard<std::mutex> lock(registration.mu);
+        auto* padded = registration.padded;
         for (std::size_t i = 0; i < count; ++i) {
             if (store) {
-                std::memcpy(padded_, buffers[i], slot.page);
-                std::memset(padded_ + slot.page, 0, slot.bytes - slot.page);
+                std::memcpy(padded, buffers[i], slot.page);
+                std::memset(padded + slot.page, 0, slot.bytes - slot.page);
             }
-            if (io({keys.low[i]}, {keys.high[i]}, {padded_}, {0}, {slot.bytes}, {slot.nsid})) {
+            if (io({keys.low[i]}, {keys.high[i]}, {padded}, {0}, {slot.bytes}, {slot.nsid})) {
                 return failure;
             }
-            if (!store) { std::memcpy(buffers[i], padded_, slot.page); }
+            if (!store) { std::memcpy(buffers[i], padded, slot.page); }
         }
         return Status::OK();
     }
 
-    kv::KvClientConfig config_;
-    SlotLayout layout_;
-    std::vector<RegisteredMemory> regions_;
-    std::vector<std::uint8_t> scratch_;
-    std::uint8_t* padded_{nullptr};
+    std::uint32_t maxInflight_{0};
+    std::uint64_t waitTimeoutMs_{0};
     std::mutex mu_;
     std::condition_variable wake_;
-    bool configured_{false};
-    bool attempted_{false};
     bool ready_{false};
     bool stopping_{false};
     TaskId last_{0};
@@ -426,8 +467,4 @@ private:
 }  // namespace
 }  // namespace UC::AsuStore::PyNds
 
-extern "C" kv::KvClient* GetPyNdsKvClient()
-{
-    static UC::AsuStore::PyNds::PyNdsKvClient client;
-    return &client;
-}
+extern "C" kv::KvClient* CreatePyNdsKvClient() { return new UC::AsuStore::PyNds::PyNdsKvClient(); }

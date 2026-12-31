@@ -602,8 +602,8 @@ TEST(UCAsuStoreTest, PyNdsUsesIndependentHostClientAndPreservesPageBytes)
     nativeConfig.Set("asu_ids", std::vector<ssize_t>{1001});
     ASSERT_TRUE(native.Setup(nativeConfig).Success());
 
-    UC::AsuStore::AsuStore host;
-    auto hostState = UseFakeClient(host);
+    auto host = std::make_unique<UC::AsuStore::AsuStore>();
+    auto hostState = UseFakeClient(*host);
     auto cfg = MakeBaseConfig();
     alignas(4096) std::array<std::byte, 4096> buffer{};
     const auto addr = reinterpret_cast<ssize_t>(buffer.data());
@@ -611,17 +611,17 @@ TEST(UCAsuStoreTest, PyNdsUsesIndependentHostClientAndPreservesPageBytes)
     cfg.Set("kv_ns_ids", std::string("7"));
     cfg.Set("host_kv_buffer_addrs", std::vector<ssize_t>{addr});
     cfg.Set("host_kv_buffer_sizes", std::vector<ssize_t>{4096});
-    cfg.Set("pynds_nsids", std::vector<ssize_t>{7});
-    cfg.Set("pynds_page_sizes", std::vector<ssize_t>{64});
-    ASSERT_TRUE(host.Setup(cfg).Success());
+    cfg.Set("pynds_nsids", std::vector<ssize_t>{7, 8});
+    cfg.Set("pynds_page_sizes", std::vector<ssize_t>{64, 64});
+    ASSERT_TRUE(host->Setup(cfg).Success());
     ASSERT_EQ(hostState->registeredRegions.size(), 1U);
     EXPECT_EQ(hostState->registeredRegions[0].memoryType, kv::MemoryType::HOST);
     EXPECT_TRUE(nativeState->registeredRegions.empty());
 
     UC::Detail::BlockId block{};
-    auto task = host.Dump(MakeTask(block, buffer.data()));
+    auto task = host->Dump(MakeTask(block, buffer.data()));
     ASSERT_TRUE(task.HasValue());
-    EXPECT_TRUE(host.Wait(task.Value()).Success());
+    EXPECT_TRUE(host->Wait(task.Value()).Success());
     ASSERT_EQ(hostState->lastStoreEntries.size(), 1U);
     const auto& entry = hostState->lastStoreEntries[0];
     EXPECT_EQ(entry.buffer.region.size, 64U);
@@ -629,12 +629,37 @@ TEST(UCAsuStoreTest, PyNdsUsesIndependentHostClientAndPreservesPageBytes)
     EXPECT_EQ(entry.offset, 0U);
     ASSERT_NE(entry.key.TryGetStringKey(), nullptr);
     EXPECT_EQ(entry.key.TryGetStringKey()->size(), block.size());
-    ASSERT_TRUE(host.Lookup(&block, 1).HasValue());
+    ASSERT_TRUE(host->Lookup(&block, 1).HasValue());
     ASSERT_TRUE(native.Lookup(&block, 1).HasValue());
     ASSERT_EQ(hostState->queryModes.size(), 1U);
     ASSERT_EQ(nativeState->queryModes.size(), 1U);
     EXPECT_EQ(hostState->queryModes[0], kv::QueryMode::EXACT);
     EXPECT_EQ(nativeState->queryModes[0], kv::QueryMode::PREFIX);
+
+    auto indexer = std::make_unique<UC::AsuStore::AsuStore>();
+    auto indexerState = UseFakeClient(*indexer);
+    cfg.Set("kv_ns_ids", std::string("8"));
+    ASSERT_TRUE(indexer->Setup(cfg).Success());
+    EXPECT_TRUE(indexerState->initConfigs.empty());
+    host.reset();
+    EXPECT_EQ(hostState->shutdownCalls, 0U);
+    ASSERT_TRUE(indexer->LookupOnPrefix(&block, 1).HasValue());
+    EXPECT_EQ(hostState->queryNamespaces, (std::vector<std::string>{"7", "8"}));
+    EXPECT_EQ(hostState->initConfigs.size(), 1U);
+    EXPECT_EQ(nativeState->queryNamespaces.size(), 1U);
+
+    UC::AsuStore::AsuStore invalid;
+    cfg.Set("kv_ns_ids", std::string("9"));
+    EXPECT_TRUE(invalid.Setup(cfg).Failure());
+    indexer.reset();
+    EXPECT_EQ(hostState->shutdownCalls, 1U);
+    EXPECT_EQ(nativeState->shutdownCalls, 0U);
+
+    UC::AsuStore::AsuStore reattached;
+    auto nextState = UseFakeClient(reattached);
+    cfg.Set("kv_ns_ids", std::string("7"));
+    ASSERT_TRUE(reattached.Setup(cfg).Success());
+    EXPECT_EQ(nextState->initConfigs.size(), 1U);
 }
 
 TEST(UCAsuStoreTest, TransportModeRejectsMultipleAsus)

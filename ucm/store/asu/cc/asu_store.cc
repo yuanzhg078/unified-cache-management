@@ -215,6 +215,7 @@ Status ResolveNamespace(const Detail::Dictionary& inConfig, const std::string& u
 
 std::mutex sharedClientMu;
 std::weak_ptr<kv::KvClient> sharedClient;
+std::weak_ptr<kv::KvClient> sharedPyNdsClient;
 
 }  // namespace
 
@@ -458,9 +459,8 @@ public:
     }
 
 private:
-    Status AcquirePyNdsClient(const Config& config, std::shared_ptr<kv::KvClient>& client)
+    Status BuildPyNdsClientConfig(const Config& config, kv::KvClientConfig& options) const
     {
-        kv::KvClientConfig options;
         options.attrs = config.clientAttrs;
         options.defaultWaitTimeoutMs = config.waitTimeoutMs;
         options.maxInflightTasks = static_cast<std::uint32_t>(config.clientMaxInflightTasks);
@@ -473,40 +473,40 @@ private:
             return Status::InvalidParam("PyNDS namespace missing or inconsistent page size");
         }
 
-#ifdef ASU_BUILD_TESTS
-        if (clientFactory_) {
-            client = clientFactory_(config);
-            return ConvertStatus(client->Init(options));
-        }
-#endif
-        // Only the opt-in path loads the SDK. Reconnect uses the original MR table
-        // even after the last PipelineStore detaches, so the plugin owns the client.
-        static void* plugin = dlopen("$ORIGIN/libucm_pynds.so", RTLD_NOW | RTLD_LOCAL);
-        if (!plugin) {
-            const char* error = dlerror();
-            return Status::Error(std::string("Cannot load PyNDS plugin: ") +
-                                 (error ? error : "check BUILD_UCM_PYNDS and libndskv"));
-        }
-        using Factory = kv::KvClient* (*)();
-        auto getClient = reinterpret_cast<Factory>(dlsym(plugin, "GetPyNdsKvClient"));
-        if (!getClient) { return Status::Error("Missing GetPyNdsKvClient in libucm_pynds.so"); }
-        client = std::shared_ptr<kv::KvClient>(getClient(), [](kv::KvClient*) {});
-        return ConvertStatus(client->Init(options));
+        return Status::OK();
     }
 
     Status AcquireClient(const Config& config, std::shared_ptr<kv::KvClient>& client)
     {
-        if (config.IsPyNds()) { return AcquirePyNdsClient(config, client); }
+        const bool pynds = config.IsPyNds();
+        kv::KvClientConfig options;
+        if (pynds) {
+            auto status = BuildPyNdsClientConfig(config, options);
+            if (status.Failure()) { return status; }
+        }
         std::lock_guard<std::mutex> lock(sharedClientMu);
-        client = sharedClient.lock();
-        if (client) { return Status::OK(); }
+        auto& shared = pynds ? sharedPyNdsClient : sharedClient;
+        if (auto existing = shared.lock()) {
+            // Init on a configured PyNDS client only checks the process-wide settings.
+            if (pynds) {
+                auto status = existing->Init(options);
+                if (!status.ok()) { return ConvertStatus(status); }
+            }
+            client = std::move(existing);
+            return Status::OK();
+        }
 
-        auto created = CreateClient(config);
-        auto asuConfig = BuildKvClientConfig(config);
-        auto status = config.configPath.empty()
-                          ? kv::Status::OK()
-                          : kv::KvClientConfig::LoadFromFile(config.configPath, asuConfig);
-        if (status.ok()) { status = created->Init(asuConfig); }
+        std::unique_ptr<kv::KvClient> created;
+        auto creation = CreateClient(config, created);
+        if (creation.Failure()) { return creation; }
+        auto status = kv::Status::OK();
+        if (!pynds) {
+            options = BuildKvClientConfig(config);
+            if (!config.configPath.empty()) {
+                status = kv::KvClientConfig::LoadFromFile(config.configPath, options);
+            }
+        }
+        if (status.ok()) { status = created->Init(options); }
         if (!status.ok()) {
             UC_ERROR("Failed to init ASU client: {}.", status.message);
             return ConvertStatus(status);
@@ -515,7 +515,7 @@ private:
             LogAsuStatus("shutdown client", client->Shutdown());
             delete client;
         });
-        sharedClient = client;
+        shared = client;
         return Status::OK();
     }
 
@@ -924,12 +924,29 @@ private:
         return Status::OK();
     }
 
-    std::unique_ptr<kv::KvClient> CreateClient(const Config& config)
+    Status CreateClient(const Config& config, std::unique_ptr<kv::KvClient>& client)
     {
 #ifdef ASU_BUILD_TESTS
-        if (clientFactory_) { return clientFactory_(config); }
+        if (clientFactory_) {
+            client = clientFactory_(config);
+            return Status::OK();
+        }
 #endif
-        return kv::CreateKvClient();
+        if (!config.IsPyNds()) {
+            client = kv::CreateKvClient();
+            return Status::OK();
+        }
+        static void* plugin = dlopen("$ORIGIN/libucm_pynds.so", RTLD_NOW | RTLD_LOCAL);
+        if (!plugin) {
+            const char* error = dlerror();
+            return Status::Error(std::string("Cannot load PyNDS plugin: ") +
+                                 (error ? error : "check BUILD_UCM_PYNDS and libndskv"));
+        }
+        using Factory = kv::KvClient* (*)();
+        auto create = reinterpret_cast<Factory>(dlsym(plugin, "CreatePyNdsKvClient"));
+        if (!create) { return Status::Error("Missing CreatePyNdsKvClient in libucm_pynds.so"); }
+        client.reset(create());
+        return Status::OK();
     }
 
     std::size_t ShardsPerBlock() const { return config_.blockSize / config_.shardSize; }
